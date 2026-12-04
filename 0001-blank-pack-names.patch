@@ -1,0 +1,1251 @@
+From d9327c08fb1c2609a4c1032d559cb41daa344cec Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 4 Dec 2026 15:21:27 +0000
+Subject: [PATCH] =?UTF-8?q?=D0=9D=D0=B0=D0=B7=D0=B2=D0=B0=D0=BD=D0=B8?=
+ =?UTF-8?q?=D1=8F=20=D0=BF=D0=B0=D1=87=D0=B5=D0=BA=20=D0=B1=D0=BB=D0=B0?=
+ =?UTF-8?q?=D0=BD=D0=BA=D0=BE=D0=B2:=20=D0=BF=D0=B0=D1=87=D0=BA=D0=B5=20?=
+ =?UTF-8?q?=D0=BC=D0=BE=D0=B6=D0=BD=D0=BE=20=D0=BF=D1=80=D0=B8=D1=81=D0=B2?=
+ =?UTF-8?q?=D0=BE=D0=B8=D1=82=D1=8C=20=D0=B8=D0=BC=D1=8F?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Пачку зовут не только «Пачка N»: ей присваивают название (фамилию
+оператора, кабинет), и оператор находит свою пачку в списке «Пачка
+оператора» при печати.
+
+- blank_batch_parts.name (миграция 20261204_0032, у старых пачек NULL).
+- Название задают при разбивке партии (поле у каждой пачки) или позже:
+  вкладка «Пачки» → «Присвоить название» / «Изменить название»;
+  пустое поле убирает название. PATCH /blanks/batches/{id}/parts/{id}.
+- Название одной строкой, до 120 символов; смена пишется в историю.
+- Название видно на вкладках «Пачки» и «Партии», в выборе пачки при
+  печати и в подсказке под ним. Номера и остатки пачки не меняются.
+- Токены кэша styles.css, app.js и blanks-page.js подняты; тест
+  печатных агентов больше не держит старый токен стилей.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01M4xgPebb5GmvBn4qe1YDp2
+---
+ backend/app/api/v1/routes/blanks.py           |  36 +-
+ backend/app/models/blank_form.py              |   6 +
+ backend/app/schemas/blank_form.py             |   8 +
+ backend/app/services/blank_forms.py           |  82 ++++-
+ ...20261204_0032_add_blank_batch_part_name.py |  33 ++
+ backend/tests/test_blank_pack_names.py        | 337 ++++++++++++++++++
+ frontend/public/demo/app.js                   |  10 +-
+ frontend/public/demo/blanks-page.js           | 101 +++++-
+ frontend/public/demo/index.html               |   6 +-
+ frontend/public/demo/styles.css               |   8 +
+ frontend/tests/blank-pack-names.test.mjs      | 223 ++++++++++++
+ frontend/tests/print-agents.test.mjs          |   4 +-
+ 12 files changed, 835 insertions(+), 19 deletions(-)
+ create mode 100644 backend/migrations/versions/20261204_0032_add_blank_batch_part_name.py
+ create mode 100644 backend/tests/test_blank_pack_names.py
+ create mode 100644 frontend/tests/blank-pack-names.test.mjs
+
+diff --git a/backend/app/api/v1/routes/blanks.py b/backend/app/api/v1/routes/blanks.py
+index 5f2d658..cfc9883 100644
+--- a/backend/app/api/v1/routes/blanks.py
++++ b/backend/app/api/v1/routes/blanks.py
+@@ -8,6 +8,7 @@ from app.models.center import Center
+ from app.models.user import User
+ from app.schemas.blank_form import (
+     BlankBatchCreate,
++    BlankBatchPartNameUpdate,
+     BlankBatchPartRead,
+     BlankBatchPartSplitRequest,
+     BlankBatchRead,
+@@ -23,6 +24,8 @@ from app.schemas.blank_form import (
+ )
+ from app.services.blank_forms import (
+     BlankNotFreeError,
++    BlankPartNameInvalidError,
++    BlankPartNotFoundError,
+     BlankPartsExistError,
+     BlankRangeInvalidError,
+     BlankRangeOverlapError,
+@@ -32,6 +35,7 @@ from app.services.blank_forms import (
+     create_auto_number_form,
+     create_batch,
+     enrich_form_for_read,
++    get_batch_part,
+     get_form_by_printed_number,
+     get_next_free_form,
+     is_paper_certificate_series,
+@@ -43,6 +47,7 @@ from app.services.blank_forms import (
+     list_forms_page,
+     manual_pick_form,
+     release_form,
++    rename_batch_part,
+     resolve_blank_type_for_series,
+     split_batch_into_parts,
+     spoil_form,
+@@ -157,12 +162,13 @@ def split_batch_endpoint(
+             batch_id=batch_id,
+             pack_size=payload.pack_size,
+             ranges=[(part.number_from, part.number_to) for part in payload.parts] if payload.parts is not None else None,
++            names=[part.name for part in payload.parts] if payload.parts is not None else None,
+             user_id=current_user.id,
+         )
+     except BlankPartsExistError as exc:
+         db.rollback()
+         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+-    except BlankRangeInvalidError as exc:
++    except (BlankRangeInvalidError, BlankPartNameInvalidError) as exc:
+         db.rollback()
+         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+     except BlankServiceError as exc:
+@@ -174,6 +180,34 @@ def split_batch_endpoint(
+     return [BlankBatchPartRead(**part) for part in parts]
+ 
+ 
++@router.patch("/batches/{batch_id}/parts/{part_id}", response_model=BlankBatchPartRead)
++def rename_batch_part_endpoint(
++    batch_id: int,
++    part_id: int,
++    payload: BlankBatchPartNameUpdate,
++    db: Session = Depends(get_db),
++    current_user: User = Depends(get_current_user),
++) -> BlankBatchPartRead:
++    """Присваивает пачке название, меняет его или убирает (пустое название)."""
++
++    try:
++        part, batch = get_batch_part(db, part_id)
++    except BlankPartNotFoundError as exc:
++        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
++    if part.batch_id != batch_id:
++        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Пачка не найдена. Обновите страницу")
++    _check_center_access(current_user, batch.center_id)
++    try:
++        rename_batch_part(db, part_id=part_id, name=payload.name, user_id=current_user.id)
++    except BlankPartNameInvalidError as exc:
++        db.rollback()
++        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
++
++    db.commit()
++    parts = list_batch_parts_with_counts(db, [batch_id]).get(batch_id, [])
++    return next(BlankBatchPartRead(**item) for item in parts if item["id"] == part_id)
++
++
+ @router.get("/forms", response_model=list[BlankFormRead])
+ def get_forms(
+     blank_type: str | None = Query(default=None),
+diff --git a/backend/app/models/blank_form.py b/backend/app/models/blank_form.py
+index 8306dd6..42db99a 100644
+--- a/backend/app/models/blank_form.py
++++ b/backend/app/models/blank_form.py
+@@ -24,6 +24,9 @@ BLANK_STATUS_SPOILED = "spoiled"
+ BLANK_STATUS_CANCELLED = "cancelled"
+ BLANK_STATUSES = (BLANK_STATUS_FREE, BLANK_STATUS_ISSUED, BLANK_STATUS_SPOILED, BLANK_STATUS_CANCELLED)
+ 
++# Длина названия пачки: ФИО оператора или место хранения пачки.
++BLANK_BATCH_PART_NAME_MAX_LENGTH = 120
++
+ # Стартовый набор типов номерных бланков.
+ BLANK_TYPE_DRIVER_MEDICAL_CERTIFICATE = "driver_medical_certificate"
+ BLANK_TYPE_GIMS_MEDICAL_CERTIFICATE = "gims_medical_certificate"
+@@ -139,5 +142,8 @@ class BlankBatchPart(TimestampMixin, Base):
+     part_no: Mapped[int] = mapped_column(Integer)
+     number_from: Mapped[int] = mapped_column(Integer)
+     number_to: Mapped[int] = mapped_column(Integer)
++    # Название, присвоенное пачке: чья она или где лежит («Иванова», «Кабинет 2»).
++    # По нему оператор находит свою пачку при печати. NULL — названия нет, пачка «Пачка N».
++    name: Mapped[str | None] = mapped_column(String(BLANK_BATCH_PART_NAME_MAX_LENGTH), nullable=True)
+ 
+     __table_args__ = (UniqueConstraint("batch_id", "part_no", name="uq_blank_batch_parts_batch_no"),)
+diff --git a/backend/app/schemas/blank_form.py b/backend/app/schemas/blank_form.py
+index a403d9b..6f3dc31 100644
+--- a/backend/app/schemas/blank_form.py
++++ b/backend/app/schemas/blank_form.py
+@@ -37,6 +37,8 @@ class BlankBatchCreate(BlankBatchBase):
+ class BlankBatchPartRange(BaseModel):
+     number_from: int = Field(ge=0, strict=True)
+     number_to: int = Field(ge=0, strict=True)
++    # Необязательное название пачки («Иванова», «Кабинет 2»).
++    name: str | None = None
+ 
+ 
+ class BlankBatchPartSplitRequest(BaseModel):
+@@ -51,9 +53,15 @@ class BlankBatchPartSplitRequest(BaseModel):
+         return self
+ 
+ 
++class BlankBatchPartNameUpdate(BaseModel):
++    # Пустая строка или null убирает название: пачку снова зовут «Пачка N».
++    name: str | None
++
++
+ class BlankBatchPartRead(BaseModel):
+     id: int
+     part_no: int
++    name: str | None = None
+     number_from: int
+     number_to: int
+     free_count: int = 0
+diff --git a/backend/app/services/blank_forms.py b/backend/app/services/blank_forms.py
+index 9fc1a28..2304dee 100644
+--- a/backend/app/services/blank_forms.py
++++ b/backend/app/services/blank_forms.py
+@@ -22,6 +22,7 @@ from sqlalchemy.exc import IntegrityError
+ from sqlalchemy.orm import Session
+ 
+ from app.models.blank_form import (
++    BLANK_BATCH_PART_NAME_MAX_LENGTH,
+     BLANK_STATUS_CANCELLED,
+     BLANK_STATUS_FREE,
+     BLANK_STATUS_ISSUED,
+@@ -131,6 +132,14 @@ class BlankPartsExistError(BlankServiceError):
+     """Партия уже разбита на пачки."""
+ 
+ 
++class BlankPartNotFoundError(BlankServiceError):
++    """Пачки нет: её удалили вместе с партией или очисткой бланков."""
++
++
++class BlankPartNameInvalidError(BlankServiceError):
++    """Название пачки не подходит: слишком длинное."""
++
++
+ class BlankNotFreeError(BlankServiceError):
+     """Бланк уже выдан, испорчен или аннулирован и не может быть выбран."""
+ 
+@@ -403,18 +412,35 @@ def create_batch(
+     return batch
+ 
+ 
++def normalize_batch_part_name(value: str | None) -> str | None:
++    """Название пачки одной строкой без лишних пробелов; пустое значит «без названия»."""
++
++    if value is None:
++        return None
++    cleaned = " ".join("".join(char if char.isprintable() else " " for char in str(value)).split())
++    if not cleaned:
++        return None
++    if len(cleaned) > BLANK_BATCH_PART_NAME_MAX_LENGTH:
++        raise BlankPartNameInvalidError(
++            f"Название пачки длиннее {BLANK_BATCH_PART_NAME_MAX_LENGTH} символов. Сократите его"
++        )
++    return cleaned
++
++
+ def split_batch_into_parts(
+     db: Session,
+     *,
+     batch_id: int,
+     pack_size: int | None = None,
+     ranges: list[tuple[int, int]] | None = None,
++    names: list[str | None] | None = None,
+     user_id: int | None,
+ ) -> list[BlankBatchPart]:
+     """Разбивает всю партию по заданным диапазонам или размеру пачки.
+ 
+     Пачка — непрерывный диапазон: первый оператор берёт 1–500, второй 501–1000 и т.д.
+     Разбить партию можно один раз: иначе пачки пересекутся с уже выданными номерами.
++    ``names`` — названия пачек по порядку диапазонов; пустое название оставляет пачку без него.
+     """
+ 
+     # Два оператора могут нажать кнопку одновременно. Блокировка партии
+@@ -457,14 +483,18 @@ def split_batch_into_parts(
+         expected_from = number_to + 1
+     if not range_specs or expected_from != batch.number_to + 1:
+         raise BlankRangeInvalidError("Распределите между пачками все номера партии")
++    if names is not None and len(names) != len(range_specs):
++        raise BlankPartNameInvalidError("Названий пачек должно быть столько же, сколько пачек")
++    part_names = [normalize_batch_part_name(name) for name in names] if names is not None else [None] * len(range_specs)
+ 
+     parts: list[BlankBatchPart] = []
+-    for number_from, number_to in range_specs:
++    for (number_from, number_to), part_name in zip(range_specs, part_names):
+         part = BlankBatchPart(
+             batch_id=batch.id,
+             part_no=len(parts) + 1,
+             number_from=number_from,
+             number_to=number_to,
++            name=part_name,
+         )
+         db.add(part)
+         db.flush()
+@@ -479,6 +509,13 @@ def split_batch_into_parts(
+         )
+         parts.append(part)
+ 
++    payload: dict[str, object] = {
++        "pack_size": pack_size,
++        "parts": len(parts),
++        "ranges": [{"number_from": start, "number_to": end} for start, end in range_specs],
++    }
++    if any(part_names):
++        payload["names"] = part_names
+     write_audit_log(
+         db,
+         entity_type="blank_batch",
+@@ -486,15 +523,47 @@ def split_batch_into_parts(
+         action="split_parts",
+         user_id=user_id or 1,
+         center_id=batch.center_id,
+-        payload_json={
+-            "pack_size": pack_size,
+-            "parts": len(parts),
+-            "ranges": [{"number_from": start, "number_to": end} for start, end in range_specs],
+-        },
++        payload_json=payload,
+     )
+     return parts
+ 
+ 
++def get_batch_part(db: Session, part_id: int) -> tuple[BlankBatchPart, BlankBatch]:
++    """Пачка вместе с её партией; удалённой партии пачек тоже нет."""
++
++    part = db.get(BlankBatchPart, part_id)
++    batch = db.get(BlankBatch, part.batch_id) if part is not None else None
++    if part is None or batch is None or batch.deleted_at is not None:
++        raise BlankPartNotFoundError("Пачка не найдена. Обновите страницу")
++    return part, batch
++
++
++def rename_batch_part(db: Session, *, part_id: int, name: str | None, user_id: int | None) -> BlankBatchPart:
++    """Присваивает пачке название, меняет его или убирает, если название пустое.
++
++    Номера пачки, её остатки и выбор пачки операторами не меняются: название только
++    помогает найти свою пачку в списке «Пачка оператора».
++    """
++
++    part, batch = get_batch_part(db, part_id)
++    new_name = normalize_batch_part_name(name)
++    old_name = part.name
++    if new_name == old_name:
++        return part
++    part.name = new_name
++    db.flush()
++    write_audit_log(
++        db,
++        entity_type="blank_batch_part",
++        entity_id=part.id,
++        action="rename",
++        user_id=user_id or 1,
++        center_id=batch.center_id,
++        payload_json={"batch_id": batch.id, "part_no": part.part_no, "old_name": old_name, "name": new_name},
++    )
++    return part
++
++
+ def list_batch_parts_with_counts(db: Session, batch_ids: Iterable[int]) -> dict[int, list[dict[str, object]]]:
+     """Пачки по партиям с остатками: сколько свободных и выданных бланков в каждой."""
+ 
+@@ -526,6 +595,7 @@ def list_batch_parts_with_counts(db: Session, batch_ids: Iterable[int]) -> dict[
+             {
+                 "id": part.id,
+                 "part_no": part.part_no,
++                "name": part.name,
+                 "number_from": part.number_from,
+                 "number_to": part.number_to,
+                 "free_count": part_counts.get(BLANK_STATUS_FREE, 0),
+diff --git a/backend/migrations/versions/20261204_0032_add_blank_batch_part_name.py b/backend/migrations/versions/20261204_0032_add_blank_batch_part_name.py
+new file mode 100644
+index 0000000..e3c878d
+--- /dev/null
++++ b/backend/migrations/versions/20261204_0032_add_blank_batch_part_name.py
+@@ -0,0 +1,33 @@
++"""Название пачки бланков: пачке можно присвоить имя, по которому оператор её находит.
++
++Revision ID: 20261204_0032
++Revises: 20261119_0031
++Create Date: 2026-12-04
++
++blank_batch_parts.name — необязательное название пачки («Иванова», «Кабинет 2»). У уже
++созданных пачек названия нет (NULL), их по-прежнему зовут «Пачка N». Номера, остатки и
++история выдачи не меняются. Откат удаляет столбец вместе с присвоенными названиями.
++"""
++
++from collections.abc import Sequence
++
++import sqlalchemy as sa
++from alembic import op
++
++
++revision: str = "20261204_0032"
++down_revision: str | None = "20261119_0031"
++branch_labels: str | Sequence[str] | None = None
++depends_on: str | Sequence[str] | None = None
++
++
++def upgrade() -> None:
++    # Первая миграция (Base.metadata.create_all) на пустой базе создаёт таблицу по текущим
++    # моделям уже со столбцом name, поэтому добавляем его только там, где его нет.
++    columns = {column["name"] for column in sa.inspect(op.get_bind()).get_columns("blank_batch_parts")}
++    if "name" not in columns:
++        op.add_column("blank_batch_parts", sa.Column("name", sa.String(length=120), nullable=True))
++
++
++def downgrade() -> None:
++    op.drop_column("blank_batch_parts", "name")
+diff --git a/backend/tests/test_blank_pack_names.py b/backend/tests/test_blank_pack_names.py
+new file mode 100644
+index 0000000..e1e79fc
+--- /dev/null
++++ b/backend/tests/test_blank_pack_names.py
+@@ -0,0 +1,337 @@
++"""Пачке бланков можно присвоить название, по которому оператор находит свою пачку.
++
++Название дают при разбивке партии или позже, на вкладке «Пачки»; его можно поменять
++и убрать. Номера, остатки и выдача из пачки от названия не зависят. Каждое изменение
++названия пишется в историю, а пачку чужого медцентра переименовать нельзя.
++"""
++
++from __future__ import annotations
++
++from datetime import datetime, timezone
++import importlib.util
++from pathlib import Path
++import sys
++from types import SimpleNamespace
++import unittest
++
++from alembic.migration import MigrationContext
++from alembic.operations import Operations
++from fastapi import HTTPException
++from pydantic import ValidationError
++from sqlalchemy import create_engine, inspect, select, text
++from sqlalchemy.orm import sessionmaker
++
++
++sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
++
++import app.models  # noqa: E402,F401
++from app.api.v1.routes.blanks import (  # noqa: E402
++    get_batches,
++    rename_batch_part_endpoint,
++    split_batch_endpoint,
++)
++from app.db.base import Base  # noqa: E402
++from app.models.audit_log import AuditLog  # noqa: E402
++from app.models.blank_form import (  # noqa: E402
++    BLANK_BATCH_PART_NAME_MAX_LENGTH,
++    BLANK_TYPE_DRIVER_MEDICAL_CERTIFICATE,
++    BlankBatchPart,
++    BlankType,
++)
++from app.models.center import Center  # noqa: E402
++from app.schemas.blank_form import BlankBatchPartNameUpdate, BlankBatchPartSplitRequest  # noqa: E402
++from app.services.blank_forms import (  # noqa: E402
++    BlankPartNameInvalidError,
++    BlankPartNotFoundError,
++    create_batch,
++    get_next_free_form,
++    list_batch_parts_with_counts,
++    rename_batch_part,
++    split_batch_into_parts,
++)
++
++
++MIGRATION_PATH = (
++    Path(__file__).resolve().parents[1] / "migrations" / "versions" / "20261204_0032_add_blank_batch_part_name.py"
++)
++ADMIN = SimpleNamespace(id=1, sees_all_centers=True, work_centers=[])
++
++
++class BlankPackNamesTests(unittest.TestCase):
++    def setUp(self):
++        self.engine = create_engine("sqlite:///:memory:")
++        Base.metadata.create_all(self.engine)
++        self.db = sessionmaker(bind=self.engine)()
++        self.own = Center(code="center-a", name="Центр А")
++        self.foreign = Center(code="center-b", name="Центр Б")
++        self.db.add_all([self.own, self.foreign])
++        self.db.add(BlankType(code=BLANK_TYPE_DRIVER_MEDICAL_CERTIFICATE, name="Водительская", is_active=True))
++        self.db.flush()
++        self.batch = self._batch(self.own, "41")
++        self.db.commit()
++        self.operator = SimpleNamespace(id=2, sees_all_centers=False, work_centers=[self.own])
++
++    def tearDown(self):
++        self.db.close()
++        self.engine.dispose()
++
++    def _batch(self, center, series):
++        return create_batch(
++            self.db,
++            blank_type=BLANK_TYPE_DRIVER_MEDICAL_CERTIFICATE,
++            series=series,
++            number_from_input="1",
++            number_to_input="30",
++            received_at=None,
++            comment=None,
++            center_id=center.id,
++            user_id=1,
++        )
++
++    def _split(self, names=None, batch=None):
++        batch = batch or self.batch
++        parts = split_batch_into_parts(
++            self.db,
++            batch_id=batch.id,
++            ranges=[(1, 10), (11, 20), (21, 30)],
++            names=names,
++            user_id=1,
++        )
++        self.db.commit()
++        return parts
++
++    def _history(self, action):
++        return list(self.db.execute(select(AuditLog).where(AuditLog.action == action).order_by(AuditLog.id)).scalars())
++
++    def test_split_gives_names_to_packs_in_range_order(self):
++        parts = self._split(["Иванова", None, "  Кабинет   2 "])
++
++        self.assertEqual([part.name for part in parts], ["Иванова", None, "Кабинет 2"])
++        listed = list_batch_parts_with_counts(self.db, [self.batch.id])[self.batch.id]
++        self.assertEqual([(item["part_no"], item["name"]) for item in listed], [(1, "Иванова"), (2, None), (3, "Кабинет 2")])
++        self.assertEqual(self._history("split_parts")[0].payload_json["names"], ["Иванова", None, "Кабинет 2"])
++
++    def test_packs_split_without_names_stay_unnamed(self):
++        parts = split_batch_into_parts(self.db, batch_id=self.batch.id, pack_size=10, user_id=1)
++        self.db.commit()
++
++        self.assertEqual([part.name for part in parts], [None, None, None])
++        self.assertNotIn("names", self._history("split_parts")[0].payload_json)
++
++    def test_name_is_assigned_changed_and_removed_with_history(self):
++        first, _second, _third = self._split()
++
++        for name in ["Петрова", "Сидорова", "   "]:
++            rename_batch_part(self.db, part_id=first.id, name=name, user_id=7)
++            self.db.commit()
++
++        self.db.refresh(first)
++        self.assertIsNone(first.name)
++        history = self._history("rename")
++        self.assertEqual(
++            [(entry.payload_json["old_name"], entry.payload_json["name"]) for entry in history],
++            [(None, "Петрова"), ("Петрова", "Сидорова"), ("Сидорова", None)],
++        )
++        self.assertEqual({(entry.entity_type, entry.entity_id, entry.user_id, entry.center_id) for entry in history}, {
++            ("blank_batch_part", first.id, 7, self.own.id),
++        })
++        self.assertEqual(history[0].payload_json["part_no"], 1)
++        self.assertEqual(history[0].payload_json["batch_id"], self.batch.id)
++
++    def test_same_name_again_writes_no_history(self):
++        first, second, _third = self._split(["Иванова", None, None])
++
++        rename_batch_part(self.db, part_id=first.id, name=" Иванова ", user_id=1)
++        rename_batch_part(self.db, part_id=second.id, name="", user_id=1)
++
++        self.assertEqual(self._history("rename"), [])
++
++    def test_name_becomes_one_line_without_control_characters(self):
++        first, *_ = self._split()
++
++        rename_batch_part(self.db, part_id=first.id, name="Иванова\nкаб.\t3\x00", user_id=1)
++
++        self.assertEqual(first.name, "Иванова каб. 3")
++
++    def test_too_long_name_is_refused_and_nothing_changes(self):
++        too_long = "Я" * (BLANK_BATCH_PART_NAME_MAX_LENGTH + 1)
++        with self.assertRaises(BlankPartNameInvalidError):
++            split_batch_into_parts(
++                self.db, batch_id=self.batch.id, ranges=[(1, 30)], names=[too_long], user_id=1
++            )
++        self.assertEqual(self.db.query(BlankBatchPart).count(), 0)
++
++        first, *_ = self._split(["Иванова", None, None])
++        with self.assertRaises(BlankPartNameInvalidError):
++            rename_batch_part(self.db, part_id=first.id, name=too_long, user_id=1)
++        self.assertEqual(first.name, "Иванова")
++
++        longest = "Я" * BLANK_BATCH_PART_NAME_MAX_LENGTH
++        rename_batch_part(self.db, part_id=first.id, name=longest, user_id=1)
++        self.assertEqual(first.name, longest)
++
++    def test_every_pack_needs_its_own_name_entry(self):
++        with self.assertRaises(BlankPartNameInvalidError):
++            split_batch_into_parts(
++                self.db, batch_id=self.batch.id, ranges=[(1, 10), (11, 30)], names=["Иванова"], user_id=1
++            )
++        self.assertEqual(self.db.query(BlankBatchPart).count(), 0)
++
++    def test_missing_pack_or_pack_of_deleted_batch_cannot_be_renamed(self):
++        first, *_ = self._split()
++
++        with self.assertRaises(BlankPartNotFoundError):
++            rename_batch_part(self.db, part_id=first.id + 100, name="Иванова", user_id=1)
++
++        self.batch.deleted_at = datetime.now(timezone.utc)
++        self.db.commit()
++        with self.assertRaises(BlankPartNotFoundError):
++            rename_batch_part(self.db, part_id=first.id, name="Иванова", user_id=1)
++
++    def test_name_does_not_change_which_numbers_the_pack_gives(self):
++        _first, second, _third = self._split()
++
++        rename_batch_part(self.db, part_id=second.id, name="Иванова", user_id=1)
++        self.db.commit()
++
++        form = get_next_free_form(self.db, blank_type=BLANK_TYPE_DRIVER_MEDICAL_CERTIFICATE, batch_part_id=second.id)
++        self.assertEqual(form.number_value, 11)
++        self.assertEqual(form.batch_part_id, second.id)
++
++    def test_api_split_passes_names_and_returns_them(self):
++        payload = BlankBatchPartSplitRequest(parts=[
++            {"number_from": 1, "number_to": 10, "name": "Иванова"},
++            {"number_from": 11, "number_to": 30},
++        ])
++
++        response = split_batch_endpoint(self.batch.id, payload, db=self.db, current_user=self.operator)
++
++        self.assertEqual([(part.part_no, part.name, part.free_count) for part in response], [
++            (1, "Иванова", 10), (2, None, 20),
++        ])
++
++    def test_api_split_refuses_too_long_name_with_400(self):
++        payload = BlankBatchPartSplitRequest(parts=[
++            {"number_from": 1, "number_to": 30, "name": "Я" * (BLANK_BATCH_PART_NAME_MAX_LENGTH + 1)},
++        ])
++
++        with self.assertRaises(HTTPException) as raised:
++            split_batch_endpoint(self.batch.id, payload, db=self.db, current_user=self.operator)
++
++        self.assertEqual(raised.exception.status_code, 400)
++        self.assertIn("Название пачки", raised.exception.detail)
++        self.assertEqual(self.db.query(BlankBatchPart).count(), 0)
++
++    def test_api_rename_returns_pack_with_its_counts(self):
++        _first, second, _third = self._split()
++
++        response = rename_batch_part_endpoint(
++            self.batch.id, second.id, BlankBatchPartNameUpdate(name=" Иванова "), db=self.db, current_user=self.operator
++        )
++
++        self.assertEqual((response.id, response.part_no, response.name), (second.id, 2, "Иванова"))
++        self.assertEqual((response.number_from, response.number_to, response.free_count), (11, 20, 10))
++        batches = get_batches(blank_type=None, center_id=self.own.id, db=self.db, current_user=self.operator)
++        self.assertEqual([part.name for part in batches[0].parts], [None, "Иванова", None])
++
++    def test_api_rename_with_empty_name_removes_it(self):
++        first, *_ = self._split(["Иванова", None, None])
++
++        response = rename_batch_part_endpoint(
++            self.batch.id, first.id, BlankBatchPartNameUpdate(name=""), db=self.db, current_user=ADMIN
++        )
++
++        self.assertIsNone(response.name)
++
++    def test_api_rename_refuses_pack_of_another_center(self):
++        foreign_batch = self._batch(self.foreign, "77")
++        self.db.commit()
++        foreign_part, *_ = self._split(batch=foreign_batch)
++
++        with self.assertRaises(HTTPException) as raised:
++            rename_batch_part_endpoint(
++                foreign_batch.id, foreign_part.id, BlankBatchPartNameUpdate(name="Иванова"),
++                db=self.db, current_user=self.operator,
++            )
++
++        self.assertEqual(raised.exception.status_code, 403)
++        self.db.refresh(foreign_part)
++        self.assertIsNone(foreign_part.name)
++
++    def test_api_rename_refuses_pack_of_another_batch_or_missing_pack(self):
++        other_batch = self._batch(self.own, "42")
++        self.db.commit()
++        first, *_ = self._split()
++
++        for batch_id, part_id in [(other_batch.id, first.id), (self.batch.id, first.id + 100)]:
++            with self.subTest(batch_id=batch_id, part_id=part_id), self.assertRaises(HTTPException) as raised:
++                rename_batch_part_endpoint(
++                    batch_id, part_id, BlankBatchPartNameUpdate(name="Иванова"), db=self.db, current_user=ADMIN
++                )
++            self.assertEqual(raised.exception.status_code, 404)
++        self.db.refresh(first)
++        self.assertIsNone(first.name)
++
++    def test_api_rename_refuses_too_long_name_with_400(self):
++        first, *_ = self._split(["Иванова", None, None])
++
++        with self.assertRaises(HTTPException) as raised:
++            rename_batch_part_endpoint(
++                self.batch.id, first.id, BlankBatchPartNameUpdate(name="Я" * (BLANK_BATCH_PART_NAME_MAX_LENGTH + 1)),
++                db=self.db, current_user=ADMIN,
++            )
++
++        self.assertEqual(raised.exception.status_code, 400)
++        self.db.refresh(first)
++        self.assertEqual(first.name, "Иванова")
++
++    def test_name_update_request_needs_the_name_field_as_text_or_null(self):
++        self.assertIsNone(BlankBatchPartNameUpdate(name=None).name)
++        self.assertEqual(BlankBatchPartNameUpdate(name="Иванова").name, "Иванова")
++        for payload in [{}, {"name": 5}]:
++            with self.subTest(payload=payload), self.assertRaises(ValidationError):
++                BlankBatchPartNameUpdate(**payload)
++
++
++class BlankPackNameMigrationTests(unittest.TestCase):
++    def load_migration(self):
++        spec = importlib.util.spec_from_file_location("blank_pack_name_migration", MIGRATION_PATH)
++        module = importlib.util.module_from_spec(spec)
++        spec.loader.exec_module(module)
++        return module
++
++    def test_existing_packs_get_an_empty_name_column(self):
++        engine = create_engine("sqlite:///:memory:")
++        with engine.begin() as connection:
++            # Пачки в том виде, в каком их создала миграция 20261027_0025.
++            connection.execute(text(
++                "CREATE TABLE blank_batch_parts (id INTEGER PRIMARY KEY, batch_id INTEGER NOT NULL, "
++                "part_no INTEGER NOT NULL, number_from INTEGER NOT NULL, number_to INTEGER NOT NULL, "
++                "created_at TIMESTAMP, updated_at TIMESTAMP)"
++            ))
++            connection.execute(text(
++                "INSERT INTO blank_batch_parts (id, batch_id, part_no, number_from, number_to) VALUES (1, 5, 1, 1, 500)"
++            ))
++
++            with Operations.context(MigrationContext.configure(connection)):
++                self.load_migration().upgrade()
++
++            self.assertIn("name", {column["name"] for column in inspect(connection).get_columns("blank_batch_parts")})
++            self.assertEqual(
++                connection.execute(text("SELECT part_no, number_from, number_to, name FROM blank_batch_parts")).all(),
++                [(1, 1, 500, None)],
++            )
++        engine.dispose()
++
++    def test_fresh_database_that_already_has_the_column_is_left_alone(self):
++        engine = create_engine("sqlite:///:memory:")
++        Base.metadata.create_all(engine)
++        with engine.begin() as connection:
++            with Operations.context(MigrationContext.configure(connection)):
++                self.load_migration().upgrade()
++            self.assertIn("name", {column["name"] for column in inspect(connection).get_columns("blank_batch_parts")})
++        engine.dispose()
++
++
++if __name__ == "__main__":
++    unittest.main()
+diff --git a/frontend/public/demo/app.js b/frontend/public/demo/app.js
+index 07c8b08..d5c2247 100644
+--- a/frontend/public/demo/app.js
++++ b/frontend/public/demo/app.js
+@@ -11636,13 +11636,19 @@ async function loadDriverFlowBatchParts(flowState) {
+   }
+ }
+ 
++// Номер пачки и присвоенное ей название («Пачка 2 «Иванова»»): по названию оператор находит свою.
++function formatBlankBatchPartTitle(part) {
++  const name = String(part?.name || "").trim();
++  return `Пачка ${Number(part?.part_no)}${name ? ` «${name}»` : ""}`;
++}
++
+ function renderDriverFlowBatchPartOptions(flowState) {
+   const selectedId = getDriverFlowBatchPartId(flowState);
+   return `<option value="" ${!selectedId ? "selected" : ""}>Выберите свою пачку</option>` + flowState.batchParts
+     .map((part) => {
+       const width = part.width || 6;
+       const range = `${String(part.number_from).padStart(width, "0")}–${String(part.number_to).padStart(width, "0")}`;
+-      const label = `Пачка ${part.part_no}: ${range} · ${part.series || "без серии"} · свободно ${Number(part.free_count || 0)} · партия ${part.batchId}`;
++      const label = `${formatBlankBatchPartTitle(part)}: ${range} · ${part.series || "без серии"} · свободно ${Number(part.free_count || 0)} · партия ${part.batchId}`;
+       return `<option value="${Number(part.id)}" ${Number(part.id) === selectedId ? "selected" : ""}>${escapeHtml(label)}</option>`;
+     }).join("");
+ }
+@@ -11655,7 +11661,7 @@ function renderDriverFlowBatchControls(flowState, selectId = "driverBatchPart",
+   const parts = flowState.batchParts || [];
+   const selected = parts.find((part) => Number(part.id) === getDriverFlowBatchPartId(flowState));
+   const summary = selected
+-    ? `Пачка ${Number(selected.part_no)}: ${String(selected.number_from).padStart(selected.width || 6, "0")}–${String(selected.number_to).padStart(selected.width || 6, "0")}. Свободно: ${Number(selected.free_count || 0)}, выдано: ${Number(selected.issued_count || 0)}.`
++    ? `${formatBlankBatchPartTitle(selected)}: ${String(selected.number_from).padStart(selected.width || 6, "0")}–${String(selected.number_to).padStart(selected.width || 6, "0")}. Свободно: ${Number(selected.free_count || 0)}, выдано: ${Number(selected.issued_count || 0)}.`
+     : "Выберите свою пачку. Следующий номер будет взят только из её диапазона.";
+   return `<div class="driver-print-classic__caption">Пачка оператора:</div>
+     <select id="${selectId}" aria-label="Пачка оператора" class="driver-print-classic__input" ${disabled || !parts.length ? "disabled" : ""}>
+diff --git a/frontend/public/demo/blanks-page.js b/frontend/public/demo/blanks-page.js
+index 3377f8f..ef4f521 100644
+--- a/frontend/public/demo/blanks-page.js
++++ b/frontend/public/demo/blanks-page.js
+@@ -1,5 +1,7 @@
+ (function () {
+   const NUMBER_ONLY_RE = /^\d+$/;
++  // Как BLANK_BATCH_PART_NAME_MAX_LENGTH на бэкенде.
++  const PACK_NAME_MAX_LENGTH = 120;
+ 
+   function esc(value) {
+     return window.escapeHtml ? window.escapeHtml(value) : String(value ?? "");
+@@ -392,6 +394,12 @@
+     `;
+   }
+ 
++  // Номер пачки и присвоенное ей название: «Пачка 2 «Иванова»». Текст без экранирования.
++  function packTitle(part, name = part?.name) {
++    const cleanName = String(name || "").trim();
++    return `Пачка ${Number(part?.part_no)}${cleanName ? ` «${cleanName}»` : ""}`;
++  }
++
+   // Пачки партии: каждый оператор берёт свою. Пока партия не разбита, предлагаем разбить.
+   function renderBatchPartsCell(item) {
+     const parts = Array.isArray(item.parts) ? item.parts : [];
+@@ -403,7 +411,7 @@
+     return parts
+       .map(
+         (part) => `
+-          <div>Пачка ${Number(part.part_no)}: ${esc(item.series || "")}${String(part.number_from).padStart(width, "0")}–${esc(item.series || "")}${String(part.number_to).padStart(width, "0")}
++          <div>${esc(packTitle(part))}: ${esc(item.series || "")}${String(part.number_from).padStart(width, "0")}–${esc(item.series || "")}${String(part.number_to).padStart(width, "0")}
+             · своб. ${Number(part.free_count || 0)}, выдано ${Number(part.issued_count || 0)}</div>
+         `,
+       )
+@@ -465,7 +473,7 @@
+         <label class="field"><span>На сколько пачек разбить</span>
+           <input name="pack_count" type="number" min="1" max="1000" step="1" value="3" inputmode="numeric" required />
+         </label>
+-        <p class="muted">Программа предложит равные пачки. У каждой можно изменить первый и последний номер. Вводите только номера, без серии.</p>
++        <p class="muted">Программа предложит равные пачки. У каждой можно изменить первый и последний номер и присвоить название, например фамилию оператора. Вводите только номера, без серии.</p>
+         <div data-split-ranges class="blank-split-ranges"></div>
+         <div data-split-preview class="blank-split-preview" aria-live="polite"></div>
+         <p class="muted">Разбить партию можно один раз. Уже выданные номера и история сохраняются.</p>
+@@ -484,6 +492,8 @@
+     const errorBox = form.querySelector("[data-split-error]");
+     let saving = false;
+     let ranges = [];
++    // Названия хранятся по номеру пачки и переживают пересчёт диапазонов.
++    const names = [];
+     const getSelection = () => ({
+       batch: batches.find((item) => Number(item.id) === Number(batchSelect.value)),
+       count: Number(countInput.value),
+@@ -498,7 +508,7 @@
+       const indexes = ranges.length <= 4 ? ranges.map((_, i) => i) : [0, 1, 2, ranges.length - 1];
+       indexes.forEach((i) => {
+         if (i > 2 && ranges.length > 4) lines.push("…");
+-        lines.push(`Пачка ${i + 1}: ${rangeLabel(batch, ranges[i].number_from, ranges[i].number_to)}`);
++        lines.push(`${packTitle({ part_no: i + 1 }, names[i])}: ${rangeLabel(batch, ranges[i].number_from, ranges[i].number_to)}`);
+       });
+       preview.textContent = lines.join("\n");
+     };
+@@ -510,6 +520,7 @@
+           <legend>Пачка ${index + 1}</legend>
+           <label class="field"><span>Номер с</span><input value="${String(range.number_from).padStart(batch.number_width || 6, "0")}" data-split-index="${index}" data-split-boundary="number_from" inputmode="numeric" pattern="[0-9]+" required /></label>
+           <label class="field"><span>Номер по</span><input value="${String(range.number_to).padStart(batch.number_width || 6, "0")}" data-split-index="${index}" data-split-boundary="number_to" inputmode="numeric" pattern="[0-9]+" required /></label>
++          <label class="field blank-split-range__name"><span>Название (необязательно)</span><input value="${esc(names[index] || "")}" data-split-index="${index}" data-split-name maxlength="${PACK_NAME_MAX_LENGTH}" placeholder="Например: Иванова" autocomplete="off" /></label>
+         </fieldset>`).join("");
+       errorBox.hidden = true;
+       updatePreview();
+@@ -527,6 +538,12 @@
+     countInput.addEventListener("input", regenerateRanges);
+     rangesHost.addEventListener("input", (event) => {
+       const index = Number(event.target.dataset.splitIndex);
++      if (event.target.dataset.splitName !== undefined) {
++        if (!ranges[index]) return;
++        names[index] = event.target.value;
++        updatePreview();
++        return;
++      }
+       const boundary = event.target.dataset.splitBoundary;
+       if (!ranges[index] || !["number_from", "number_to"].includes(boundary)) return;
+       const value = event.target.value.trim();
+@@ -549,9 +566,14 @@
+       errorBox.hidden = true;
+       const controls = [...form.querySelectorAll("input, select, button")];
+       controls.forEach((control) => { control.disabled = true; });
++      // Название уходит только у тех пачек, которым его присвоили.
++      const parts = ranges.map((range, index) => {
++        const name = String(names[index] || "").trim();
++        return name ? { ...range, name } : range;
++      });
+       try {
+         await window.apiRequest(`/blanks/batches/${Number(batch.id)}/parts`, {
+-          method: "POST", body: JSON.stringify({ parts: ranges }),
++          method: "POST", body: JSON.stringify({ parts }),
+         });
+         if (document.getElementById("blankBatchSplitForm") === form) window.closeActionModal();
+         window.showToast?.("Партия разбита на пачки. При печати выберите свою пачку в списке «Пачка оператора».");
+@@ -827,20 +849,81 @@
+       return '<article class="card"><h3>Пачки бланков</h3><p class="muted">В этом медцентре пачек пока нет. Нажмите «Разбить на пачки», выберите партию и размер пачки.</p></article>';
+     }
+     return `<article class="card"><h3>Пачки бланков</h3>
+-      <p class="muted">При печати выберите свою пачку в списке «Пачка оператора». Здесь показаны все пачки текущего медцентра, включая закончившиеся.</p>
++      <p class="muted">При печати выберите свою пачку в списке «Пачка оператора». Присвойте пачке название, например фамилию оператора, и её будет легко найти в этом списке. Здесь показаны все пачки текущего медцентра, включая закончившиеся.</p>
+       <div class="blank-packs-list">${batches.flatMap((batch) => batch.parts.map((part) => {
+         const width = batch.number_width || 6;
+         const range = `${batch.series || ""}${String(part.number_from).padStart(width, "0")}–${batch.series || ""}${String(part.number_to).padStart(width, "0")}`;
+         return `<section class="blank-pack-card">
+-          <strong>Пачка ${Number(part.part_no)} · ${esc(getFormTypeName(batch))}</strong>
++          <strong>${esc(packTitle(part))} · ${esc(getFormTypeName(batch))}</strong>
+           <span>${esc(range)}</span>
+           <span class="muted">Партия ${Number(batch.id)} · ${batch.series ? `серия ${esc(batch.series)}` : "без серии"}</span>
+           <span>Свободно: <strong>${Number(part.free_count || 0)}</strong> · Выдано: ${Number(part.issued_count || 0)}</span>
+           ${batch.comment ? `<span class="muted">${esc(batch.comment)}</span>` : ""}
++          <button type="button" class="ghost-button blank-pack-card__name" data-blank-pack-name="${Number(part.id)}" data-blank-pack-batch="${Number(batch.id)}">${part.name ? "Изменить название" : "Присвоить название"}</button>
+         </section>`;
+       })).join("")}</div></article>`;
+   }
+ 
++  // Название пачки: присвоить, изменить или убрать (пустое поле).
++  function openPackNameForm(batchId, partId) {
++    const batch = (window.data?.blanksBatches || []).find((item) => Number(item.id) === Number(batchId));
++    const part = (batch?.parts || []).find((item) => Number(item.id) === Number(partId));
++    if (!batch || !part) {
++      window.showToast?.("Пачка не найдена. Нажмите «Обновить».");
++      return;
++    }
++    const width = batch.number_width || 6;
++    const range = `${batch.series || ""}${String(part.number_from).padStart(width, "0")}–${batch.series || ""}${String(part.number_to).padStart(width, "0")}`;
++    window.openActionModal(part.name ? "Изменить название пачки" : "Присвоить название пачке", `
++      <form id="blankPackNameForm" class="blank-split-form">
++        <p><strong>${esc(packTitle(part, ""))}</strong> · ${esc(getFormTypeName(batch))} · ${esc(range)}</p>
++        <label class="field"><span>Название пачки</span>
++          <input name="pack_name" type="text" maxlength="${PACK_NAME_MAX_LENGTH}" value="${esc(part.name || "")}" placeholder="Например: Иванова или Кабинет 2" autocomplete="off" />
++        </label>
++        <p class="muted">По названию оператор найдёт свою пачку в списке «Пачка оператора» при печати. Номера пачки не меняются. Чтобы убрать название, очистите поле.</p>
++        <div data-pack-name-error class="form-error" role="alert" hidden></div>
++        <div class="visit-form__actions">
++          <button type="button" class="ghost-button" data-pack-name-cancel>Отмена</button>
++          <button type="submit" class="primary-button">Сохранить</button>
++        </div>
++      </form>`, "modal--blank-split");
++    const form = document.getElementById("blankPackNameForm");
++    if (!form) return;
++    const input = form.elements.pack_name;
++    const errorBox = form.querySelector("[data-pack-name-error]");
++    let saving = false;
++    form.querySelector("[data-pack-name-cancel]").addEventListener("click", () => window.closeActionModal());
++    form.addEventListener("submit", async (event) => {
++      event.preventDefault();
++      if (saving) return;
++      const name = String(input.value || "").trim();
++      saving = true;
++      errorBox.hidden = true;
++      const controls = [...form.querySelectorAll("input, button")];
++      controls.forEach((control) => { control.disabled = true; });
++      try {
++        const saved = await window.apiRequest(`/blanks/batches/${Number(batch.id)}/parts/${Number(part.id)}`, {
++          method: "PATCH", body: JSON.stringify({ name: name || null }),
++        });
++        if (document.getElementById("blankPackNameForm") === form) window.closeActionModal();
++        window.showToast?.(saved?.name
++          ? `${packTitle(part, "")}: название «${saved.name}» сохранено`
++          : `${packTitle(part, "")}: название убрано`);
++        await loadBlanksData({ force: true });
++      } catch (error) {
++        errorBox.textContent = window.humanizeApiError
++          ? window.humanizeApiError(error, "Не удалось сохранить название пачки")
++          : String(error?.message || error);
++        errorBox.hidden = false;
++      } finally {
++        saving = false;
++        controls.forEach((control) => { control.disabled = false; });
++      }
++    });
++    input.focus();
++    input.select?.();
++  }
++
+   function renderActiveTab() {
+     const tab = window.appState?.blanksTab || "overview";
+     if (tab === "batches") return renderBatchesTab();
+@@ -1110,6 +1193,12 @@
+       button.addEventListener("click", () => openBatchSplitForm(Number(button.dataset.blankSplit)));
+     });
+ 
++    document.querySelectorAll("[data-blank-pack-name]").forEach((button) => {
++      button.addEventListener("click", () =>
++        openPackNameForm(Number(button.dataset.blankPackBatch), Number(button.dataset.blankPackName)),
++      );
++    });
++
+     document.querySelectorAll("[data-blank-spoil]").forEach((button) => {
+       button.addEventListener("click", async () => {
+         const formId = button.dataset.blankSpoil;
+diff --git a/frontend/public/demo/index.html b/frontend/public/demo/index.html
+index 459f851..38c0ace 100644
+--- a/frontend/public/demo/index.html
++++ b/frontend/public/demo/index.html
+@@ -4,7 +4,7 @@
+     <meta charset="UTF-8" />
+     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+     <title>MedCenters Demo</title>
+-    <link rel="stylesheet" href="./styles.css?v=20261201-print-agents-v1" />
++    <link rel="stylesheet" href="./styles.css?v=20261204-blank-pack-names-v1" />
+   </head>
+   <body>
+     <div class="app-shell">
+@@ -95,8 +95,8 @@
+     <script src="./work-status.js?v=20261108-marks-work-status-v1"></script>
+     <script src="./audit-journal.js?v=20261107-centers-fact-from-marks-v1"></script>
+     <script src="./print-agents.js?v=20261201-print-agents-v1"></script>
+-    <script src="./app.js?v=20261204-driver-chairman-no-restrictions-v1"></script>
+-    <script src="./blanks-page.js?v=20261203-admin-clears-blanks-v1"></script>
++    <script src="./app.js?v=20261204-blank-pack-names-v1"></script>
++    <script src="./blanks-page.js?v=20261204-blank-pack-names-v1"></script>
+     <script src="./services-page.js?v=20261030-semd-services-group-v1"></script>
+     <script src="./client-modal.js?v=20261126-driver-price-catalog-v1"></script>
+     <script src="./doctor-exam-modal.js?v=20261204-driver-chairman-no-restrictions-v1"></script>
+diff --git a/frontend/public/demo/styles.css b/frontend/public/demo/styles.css
+index 2606586..8036b47 100644
+--- a/frontend/public/demo/styles.css
++++ b/frontend/public/demo/styles.css
+@@ -618,6 +618,10 @@ body[data-page="blanks"] .blanks-page__actions {
+   overflow-wrap: anywhere;
+ }
+ 
++.blank-pack-card__name {
++  justify-self: start;
++}
++
+ .blank-split-form .visit-form__actions {
+   flex-wrap: wrap;
+   gap: 8px;
+@@ -644,6 +648,10 @@ body[data-page="blanks"] .blanks-page__actions {
+   padding: 0 4px;
+ }
+ 
++.blank-split-range__name {
++  grid-column: 1 / -1;
++}
++
+ .tabs {
+   display: flex;
+   gap: 10px;
+diff --git a/frontend/tests/blank-pack-names.test.mjs b/frontend/tests/blank-pack-names.test.mjs
+new file mode 100644
+index 0000000..86652ec
+--- /dev/null
++++ b/frontend/tests/blank-pack-names.test.mjs
+@@ -0,0 +1,223 @@
++import assert from "node:assert/strict";
++import { readFileSync } from "node:fs";
++import test from "node:test";
++import vm from "node:vm";
++
++// Пачке присваивают название (фамилию оператора, кабинет): при разбивке партии или позже
++// на вкладке «Пачки». Название видно в разделе «Бланки» и в списке «Пачка оператора» при печати.
++
++const pageSource = readFileSync(new URL("../public/demo/blanks-page.js", import.meta.url), "utf8");
++const appSource = readFileSync(new URL("../public/demo/app.js", import.meta.url), "utf8");
++const escapeHtml = (value) => String(value ?? "")
++  .replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;");
++
++function packedBatch() {
++  return {
++    id: 7, blank_type: "driver", series: "41", number_from: 1, number_to: 20, number_width: 6, quantity: 20,
++    parts: [
++      { id: 71, part_no: 1, name: "Иванова", number_from: 1, number_to: 10, free_count: 10, issued_count: 0 },
++      { id: 72, part_no: 2, name: null, number_from: 11, number_to: 20, free_count: 9, issued_count: 1 },
++    ],
++  };
++}
++
++function freshBatch() {
++  return { id: 8, blank_type: "driver", series: "41", number_from: 1, number_to: 30, number_width: 6, parts: [] };
++}
++
++function element(value = "") {
++  return {
++    value, disabled: false, hidden: true, textContent: "", innerHTML: "", handlers: {}, dataset: {},
++    addEventListener(event, handler) { this.handlers[event] = handler; },
++    focus() { this.focused = true; }, select() {}, replaceChildren() { this.textContent = ""; },
++  };
++}
++
++function harness({ batches = [packedBatch()], tab = "packs", request = async () => [] } = {}) {
++  const elements = new Map();
++  const nameInput = element(), nameError = element(), nameCancel = element(), nameSubmit = element();
++  const nameForm = element();
++  nameForm.elements = { pack_name: nameInput };
++  nameForm.querySelector = (selector) => ({ "[data-pack-name-error]": nameError, "[data-pack-name-cancel]": nameCancel })[selector];
++  nameForm.querySelectorAll = () => [nameInput, nameCancel, nameSubmit];
++
++  const splitSelect = element("8"), splitCount = element("2"), rangesHost = element(), preview = element(), splitError = element(), splitCancel = element();
++  const splitForm = element();
++  splitForm.elements = { batch_id: splitSelect, pack_count: splitCount };
++  splitForm.querySelector = (selector) => ({ "[data-split-ranges]": rangesHost, "[data-split-preview]": preview, "[data-split-error]": splitError, "[data-split-cancel]": splitCancel })[selector];
++  splitForm.querySelectorAll = () => [splitSelect, splitCount, splitCancel];
++
++  const nameButtons = batches.flatMap((batch) => (batch.parts || []).map((part) => {
++    const button = element();
++    button.dataset = { blankPackName: String(part.id), blankPackBatch: String(batch.id) };
++    return button;
++  }));
++  const splitButton = element();
++  splitButton.dataset = { blankSplit: "8" };
++  const document = {
++    getElementById: (id) => elements.get(id),
++    querySelector: () => null,
++    querySelectorAll: (selector) => ({ "[data-blank-pack-name]": nameButtons, "[data-blank-split]": [splitButton] })[selector] || [],
++  };
++  const calls = [], messages = [], modals = [];
++  let closes = 0;
++  const window = {
++    appState: { page: "blanks", blanksTab: tab },
++    data: { blanksLoaded: true, blanksBatches: batches, blanksTypes: [{ code: "driver", name: "Водительская" }] },
++    escapeHtml,
++    apiRequest: async (url, options) => { calls.push({ url, options }); return request(url, options); },
++    openActionModal: (title, html) => {
++      modals.push({ title, html });
++      if (html.includes('id="blankPackNameForm"')) {
++        nameInput.value = /name="pack_name"[^>]*value="([^"]*)"/.exec(html)?.[1] || "";
++        elements.set("blankPackNameForm", nameForm);
++      }
++      if (html.includes('id="blankBatchSplitForm"')) elements.set("blankBatchSplitForm", splitForm);
++    },
++    closeActionModal: () => { closes++; elements.clear(); },
++    showToast: (text) => messages.push(text),
++  };
++  vm.runInNewContext(pageSource, { window, document, URLSearchParams, Date });
++  window.bindBlanksHandlers();
++  return {
++    window, calls, messages, modals, nameButtons, splitButton, closes: () => closes,
++    name: { form: nameForm, input: nameInput, error: nameError, cancel: nameCancel },
++    split: { form: splitForm, count: splitCount, rangesHost, preview, error: splitError },
++    submit: (form) => form.handlers.submit({ preventDefault() {} }),
++  };
++}
++
++test("вкладка «Пачки» показывает название пачки и кнопку, чтобы его присвоить или изменить", () => {
++  const html = harness().window.renderBlanksPage();
++  assert.match(html, /Пачка 1 «Иванова» · Водительская/);
++  assert.match(html, /Пачка 2 · Водительская/);
++  assert.match(html, /data-blank-pack-name="71" data-blank-pack-batch="7">Изменить название</);
++  assert.match(html, /data-blank-pack-name="72" data-blank-pack-batch="7">Присвоить название</);
++});
++
++test("в таблице партий у пачки видно её название", () => {
++  const html = harness({ tab: "batches" }).window.renderBlanksPage();
++  assert.match(html, /Пачка 1 «Иванова»: 41000001–41000010/);
++  assert.match(html, /Пачка 2: 41000011–41000020/);
++});
++
++test("название пачки экранируется на вкладках «Пачки» и «Партии»", () => {
++  for (const tab of ["packs", "batches"]) {
++    const batch = packedBatch();
++    batch.parts[0].name = '<img src=x onerror="alert(1)">';
++    const html = harness({ batches: [batch], tab }).window.renderBlanksPage();
++    assert.doesNotMatch(html, /<img/);
++    assert.match(html, /Пачка 1 «&lt;img src=x onerror=&quot;alert\(1\)&quot;&gt;»/);
++  }
++});
++
++test("присвоенное название уходит одним запросом, окно закрывается и пачки перечитываются", async () => {
++  let finish;
++  const h = harness({ request: (url, options) => options?.method === "PATCH" ? new Promise((resolve) => { finish = resolve; }) : [] });
++  h.nameButtons[1].handlers.click();
++  assert.equal(h.modals[0].title, "Присвоить название пачке");
++  assert.match(h.modals[0].html, /Пачка 2<\/strong> · Водительская · 41000011–41000020/);
++  assert.equal(h.name.input.value, "");
++  assert.equal(h.name.input.focused, true);
++
++  h.name.input.value = "  Петрова  ";
++  const pending = h.submit(h.name.form);
++  await h.submit(h.name.form);
++  assert.equal(h.calls.length, 1);
++  assert.equal(h.calls[0].url, "/blanks/batches/7/parts/72");
++  assert.equal(h.calls[0].options.method, "PATCH");
++  assert.deepEqual(JSON.parse(h.calls[0].options.body), { name: "Петрова" });
++  assert.equal(h.name.input.disabled, true);
++
++  finish({ id: 72, part_no: 2, name: "Петрова" });
++  await pending;
++  assert.equal(h.closes(), 1);
++  assert.equal(h.messages.at(-1), "Пачка 2: название «Петрова» сохранено");
++  assert.ok(h.calls.some((call) => call.url.startsWith("/blanks/batches?")), "пачки загружены заново");
++  assert.equal(h.name.input.disabled, false);
++});
++
++test("пустое поле убирает название пачки", async () => {
++  const h = harness({ request: async (url, options) => options?.method === "PATCH" ? { id: 71, part_no: 1, name: null } : [] });
++  h.nameButtons[0].handlers.click();
++  assert.equal(h.modals[0].title, "Изменить название пачки");
++  assert.equal(h.name.input.value, "Иванова");
++
++  h.name.input.value = "   ";
++  await h.submit(h.name.form);
++
++  assert.deepEqual(JSON.parse(h.calls[0].options.body), { name: null });
++  assert.equal(h.messages.at(-1), "Пачка 1: название убрано");
++});
++
++test("ошибка сервера остаётся в окне названия, и сохранить можно ещё раз", async () => {
++  const h = harness({ request: async (url, options) => {
++    if (options?.method === "PATCH") throw new Error("Название пачки длиннее 120 символов. Сократите его");
++    return [];
++  } });
++  h.nameButtons[0].handlers.click();
++  await h.submit(h.name.form);
++  assert.equal(h.closes(), 0);
++  assert.equal(h.name.error.hidden, false);
++  assert.match(h.name.error.textContent, /длиннее 120/);
++  assert.equal(h.name.input.disabled, false);
++  h.name.cancel.handlers.click();
++  assert.equal(h.closes(), 1);
++});
++
++test("при разбивке партии пачкам можно сразу присвоить названия, и они не стираются при пересчёте", async () => {
++  const h = harness({ batches: [freshBatch()], tab: "batches" });
++  h.splitButton.handlers.click();
++  assert.match(h.split.rangesHost.innerHTML, /Название \(необязательно\)/);
++  assert.match(h.split.rangesHost.innerHTML, /data-split-name maxlength="120"/);
++
++  const typeName = (index, value) =>
++    h.split.rangesHost.handlers.input({ target: { dataset: { splitIndex: String(index), splitName: "" }, value } });
++  typeName(0, "Иванова");
++  assert.equal(h.split.preview.textContent, "Количество пачек: 2\nПачка 1 «Иванова»: 41000001–41000015\nПачка 2: 41000016–41000030");
++
++  h.split.count.value = "3";
++  h.split.count.handlers.input();
++  assert.match(h.split.rangesHost.innerHTML, /value="Иванова" data-split-index="0" data-split-name/);
++  typeName(2, "  Кабинет 2 ");
++
++  await h.submit(h.split.form);
++  assert.equal(h.calls[0].url, "/blanks/batches/8/parts");
++  assert.deepEqual(JSON.parse(h.calls[0].options.body), { parts: [
++    { number_from: 1, number_to: 10, name: "Иванова" },
++    { number_from: 11, number_to: 20 },
++    { number_from: 21, number_to: 30, name: "Кабинет 2" },
++  ] });
++});
++
++// Окно печати: те же помощники, что проверяет blank-operator-packs.test.mjs.
++const helperSource = appSource.slice(
++  appSource.indexOf("function getBlankBatchPartStorageKey("),
++  appSource.indexOf("async function openDriverPrintFlow("),
++);
++function printControls(flowState) {
++  const { renderDriverFlowBatchControls } = new Function(
++    "appState", "window", "apiRequest", "resolveNumberedCertificateLookupSeries", "getBlankSeriesMatchKey",
++    "normalizeBlankSeries", "normalizeDriverPrintBlank", "isStrictDriverBlankSeries", "escapeHtml",
++    "BLANK_TYPE_LMK_MEDICAL_CERTIFICATE",
++    `${helperSource}\nreturn { renderDriverFlowBatchControls };`,
++  )({ auth: { userId: 1 } }, {}, async () => [], (value) => value, (value) => value, (value) => value, (value) => value, () => false, escapeHtml, "lmk");
++  return renderDriverFlowBatchControls(flowState);
++}
++
++test("в списке «Пачка оператора» у пачки видно её название, а у выбранной — и в подсказке", () => {
++  const parts = packedBatch().parts.map((part) => ({ ...part, batchId: 7, series: "41", width: 6 }));
++  parts[1].name = "Каб. <2>";
++  const html = printControls({ batchParts: parts, batchPartId: 71 });
++  assert.match(html, /<option value="71" selected>Пачка 1 «Иванова»: 000001–000010 · 41 · свободно 10 · партия 7<\/option>/);
++  assert.match(html, /<option value="72" >Пачка 2 «Каб\. &lt;2&gt;»: 000011–000020/);
++  assert.match(html, /<p class="muted" aria-live="polite">Пачка 1 «Иванова»: 000001–000010\. Свободно: 10, выдано: 0\.<\/p>/);
++});
++
++test("пачка без названия в окне печати выглядит как раньше", () => {
++  const parts = [{ id: 72, part_no: 2, name: null, number_from: 11, number_to: 20, free_count: 9, issued_count: 1, batchId: 7, series: "41", width: 6 }];
++  const html = printControls({ batchParts: parts, batchPartId: 72 });
++  assert.match(html, /Пачка 2: 000011–000020 · 41 · свободно 9 · партия 7/);
++  assert.match(html, /Пачка 2: 000011–000020\. Свободно: 9, выдано: 1\./);
++  assert.doesNotMatch(html, /«/);
++});
+diff --git a/frontend/tests/print-agents.test.mjs b/frontend/tests/print-agents.test.mjs
+index 8792afc..95f777f 100644
+--- a/frontend/tests/print-agents.test.mjs
++++ b/frontend/tests/print-agents.test.mjs
+@@ -143,7 +143,9 @@ test("index.html грузит print-agents.js между журналом и app
+   const app = indexSource.indexOf("app.js?v=");
+   assert.ok(journal > 0 && agents > journal, "print-agents.js идет после audit-journal.js");
+   assert.ok(agents < app, "print-agents.js идет до app.js");
+-  assert.match(indexSource, /styles\.css\?v=20261201-print-agents-v1/);
++  // Токен растёт с каждой правкой стилей; он не может быть старше стилей печатных агентов.
++  const stylesToken = indexSource.match(/styles\.css\?v=(\d{8})[\w-]*/)?.[1] || "";
++  assert.ok(stylesToken >= "20261201", `токен styles.css старше стилей печатных агентов: ${stylesToken}`);
+ });
+ 
+ test("стили страницы объявлены", () => {
+-- 
+2.43.0
+
