@@ -1,0 +1,1884 @@
+From 8a81492a03edb5eeaf9ed95550a727b11bdaaa61 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 5 Dec 2026 18:09:27 +0000
+Subject: [PATCH] =?UTF-8?q?=D0=93=D1=80=D0=B0=D1=84=D0=B8=D0=BA:=20=C2=AB?=
+ =?UTF-8?q?=D0=A3=D1=81=D1=82=D0=B0=D0=BD=D0=BE=D0=B2=D0=B8=D1=82=D1=8C=20?=
+ =?UTF-8?q?=D1=81=D0=BC=D0=B5=D0=BD=D1=83=C2=BB=20=D1=81=20=D0=BB=D1=8E?=
+ =?UTF-8?q?=D0=B1=D0=BE=D0=B3=D0=BE=20=D0=B4=D0=BD=D1=8F=20=D0=BC=D0=B5?=
+ =?UTF-8?q?=D1=81=D1=8F=D1=86=D0=B0;=20=C2=AB=D0=A1=D0=BE=D0=B7=D0=B4?=
+ =?UTF-8?q?=D0=B0=D1=82=D1=8C=20=D0=B3=D1=80=D0=B0=D1=84=D0=B8=D0=BA=C2=BB?=
+ =?UTF-8?q?=20=D1=81=D1=82=D1=80=D0=BE=D0=B8=D1=82=20=D0=BE=D1=82=D0=BA?=
+ =?UTF-8?q?=D1=80=D1=8B=D1=82=D1=8B=D0=B9=20=D0=BC=D0=B5=D1=81=D1=8F=D1=86?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+- Кнопка «Назначить первую смену» заменена на «Установить смену»: админ
+  выбирает сотрудника, нажимает на любой день текущего или будущего месяца
+  и в окне выбирает, какая это смена по графику («2-я смена», «1-й
+  выходной»). Прошлый месяц открывать не нужно: если 1-е — вторник, а
+  сотрудник 5/2 работает с понедельника, на 1-е ставят «2-я смена», и цикл
+  идет от понедельника 30 ноября. Окно показывает две недели вперед, а для
+  5/2 и 6/1 пишет, на какие дни недели лягут смены и выходные. Удалять
+  смены в выходные и ставить их в будни вручную больше не нужно.
+- Сервер: POST /work-schedule/{id}/first-shift принимает cycle_day (по
+  умолчанию 1 — как раньше). Первая смена цикла = отмеченный день −
+  (cycle_day − 1). Авто-смены пересчитываются с отмеченного дня, но не
+  раньше 1-го числа текущего месяца, в том числе в уже созданных следующих
+  месяцах; дни раньше, отгулы, больничные, отпуска и ручные смены остаются.
+  День вне цикла шаблона — 400. Журнал и письмо админам пишут отмеченный
+  день и его место в цикле: «30.11.2026 (01.12.2026 — 2-я смена)».
+- «Создать график на <месяц>» заполняет открытый месяц и остается в нем.
+  Раньше из текущего месяца кнопка строила следующий и переключала на него.
+  В прошлом месяце кнопка выключена.
+- Править можно текущий и будущие месяцы (следующий готовят заранее);
+  раньше — только текущий. Прошлые месяцы закрыты.
+- Миграций нет: схема не менялась.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01M4xgPeb7YiqNxozrD9Eh6X
+---
+ backend/app/api/v1/routes/work_schedule.py |  16 +-
+ backend/app/models/staff_schedule_day.py   |   4 +-
+ backend/app/schemas/work_schedule.py       |   4 +
+ backend/app/services/work_schedule.py      |  70 +++-
+ backend/tests/test_schedule_audit.py       |  34 +-
+ backend/tests/test_work_schedule.py        | 132 +++++++
+ frontend/public/demo/audit-journal.js      |   8 +-
+ frontend/public/demo/index.html            |   6 +-
+ frontend/public/demo/styles.css            | 186 ++++++++-
+ frontend/public/demo/work-schedule.js      | 436 +++++++++++++++------
+ frontend/tests/audit-journal.test.mjs      |  21 +
+ frontend/tests/work-schedule.test.mjs      | 411 +++++++++++++------
+ 12 files changed, 1055 insertions(+), 273 deletions(-)
+
+diff --git a/backend/app/api/v1/routes/work_schedule.py b/backend/app/api/v1/routes/work_schedule.py
+index 55261e2..eaea07b 100644
+--- a/backend/app/api/v1/routes/work_schedule.py
++++ b/backend/app/api/v1/routes/work_schedule.py
+@@ -273,8 +273,11 @@ def start_first_shift(
+             status_code=status.HTTP_409_CONFLICT,
+             detail="Сначала задайте график сотруднику в этом медцентре в разделе «Сотрудники»",
+         )
++    service.check_cycle_day(schedule.schedule_pattern, payload.cycle_day)
+     anchor_before = schedule.schedule_anchor_date
+-    created = service.restart_pattern(db, user, schedule, payload.work_date)
++    created = service.restart_pattern(db, user, schedule, payload.work_date, cycle_day=payload.cycle_day)
++    anchor = schedule.schedule_anchor_date
++    label = service.cycle_day_label(schedule.schedule_pattern, payload.cycle_day)
+     service.audit_schedule_change(
+         db,
+         staff=user,
+@@ -283,12 +286,19 @@ def start_first_shift(
+         action="first_shift",
+         payload={
+             "center": center.name,
+-            "work_date": payload.work_date.isoformat(),
++            # Первая смена цикла, как и в прежних записях; отмеченный день и его номер в цикле — рядом.
++            "work_date": anchor.isoformat(),
+             "anchor_before": anchor_before.isoformat() if anchor_before else None,
+             "created": created,
++            "marked_date": payload.work_date.isoformat(),
++            "cycle_day": payload.cycle_day,
++            "pattern": schedule.schedule_pattern,
+         },
+     )
+     db.commit()
++    lines = [f"Первая смена: {anchor:%d.%m.%Y}"]
++    if payload.cycle_day > 1:
++        lines.append(f"Отмечено: {payload.work_date:%d.%m.%Y} — {label}")
+     _notify_schedule(
+         background_tasks,
+         db,
+@@ -297,7 +307,7 @@ def start_first_shift(
+         center,
+         "Изменен график работы",
+         [
+-            f"Первая смена: {payload.work_date:%d.%m.%Y}",
++            *lines,
+             f"График: {schedule.schedule_pattern}, {service.format_time(schedule.schedule_start)}-{service.format_time(schedule.schedule_end)}",
+             f"Создано смен: {created}",
+         ],
+diff --git a/backend/app/models/staff_schedule_day.py b/backend/app/models/staff_schedule_day.py
+index d3b927b..44249f6 100644
+--- a/backend/app/models/staff_schedule_day.py
++++ b/backend/app/models/staff_schedule_day.py
+@@ -16,8 +16,8 @@ class StaffScheduleDay(TimestampMixin, Base):
+     """Запись графика сотрудника в одном медцентре на один день.
+ 
+     Один сотрудник может работать в двух медцентрах, поэтому день уникален по (сотрудник, медцентр, дата).
+-    Смены по шаблону не хранятся заранее: их создает кнопка «Создать график», «Назначить первую
+-    смену» или сохранение графика без первой смены (тогда она ставится на сегодня). Ручные правки,
++    Смены по шаблону не хранятся заранее: их создает кнопка «Создать график», «Установить смену»
++    или сохранение графика без первой смены (тогда она ставится на сегодня). Ручные правки,
+     отгулы, больничные и отпуска живут тут же.
+     """
+ 
+diff --git a/backend/app/schemas/work_schedule.py b/backend/app/schemas/work_schedule.py
+index 81befe3..d192afd 100644
+--- a/backend/app/schemas/work_schedule.py
++++ b/backend/app/schemas/work_schedule.py
+@@ -138,7 +138,11 @@ class WorkScheduleAbsenceCreate(BaseModel):
+ 
+ 
+ class WorkScheduleFirstShift(BaseModel):
++    # «Установить смену»: день, который админ отметил в таблице.
+     work_date: date
++    # Какой это день цикла: сначала смены, потом выходные (в 5/2 дни 1–5 — смены, 6–7 — выходные).
++    # Без него отмеченный день — первая смена цикла. Верхнюю границу проверяет сервер по шаблону.
++    cycle_day: int = Field(default=1, ge=1, le=14)
+ 
+ 
+ class WorkScheduleFactItem(BaseModel):
+diff --git a/backend/app/services/work_schedule.py b/backend/app/services/work_schedule.py
+index 7399c25..047759e 100644
+--- a/backend/app/services/work_schedule.py
++++ b/backend/app/services/work_schedule.py
+@@ -2,12 +2,14 @@
+ 
+ У каждого медцентра свой график сотрудника (`staff_center_schedules`): шаблон (`2/2`, `3/3`, `4/4`,
+ `5/2`, `6/1`), время смены и первая смена цикла. Дни (`staff_schedule_days`) записаны в том же медцентре.
+-Шаблон задает только порядок: первая смена ставится кнопкой «Назначить первую смену» (можно и днем
+-прошлого месяца, если месяц начинается посреди цикла); если график сохранен без нее, она ставится
+-на сегодня (`start_plan_if_missing`). Дальше дни считаются от первой смены без пропусков. «Создать
+-график» заполняет пустые дни месяца в том же порядке, поэтому смена 31 числа и смена 1 числа идут
+-подряд. Ручные записи (время, отгул, больничный, отпуск) шаблон не сдвигают. Если сотрудник в один
+-день стоит сменой в двух медцентрах, оба дня помечаются как пересечение.
++Шаблон задает только порядок. Цикл задает кнопка «Установить смену»: админ отмечает любой день
++открытого месяца и говорит, какой это день цикла («3-я смена», «1-й выходной»), — первая смена цикла
++вычисляется сама и может оказаться в прошлом месяце, который при этом не меняется (`restart_pattern`).
++Если график сохранен без цикла, первая смена ставится на сегодня (`start_plan_if_missing`). Дальше дни
++считаются от первой смены без пропусков. «Создать график» заполняет пустые дни месяца в том же порядке,
++поэтому смена 31 числа и смена 1 числа идут подряд. Ручные записи (время, отгул, больничный, отпуск)
++шаблон не сдвигают. Если сотрудник в один день стоит сменой в двух медцентрах, оба дня помечаются как
++пересечение.
+ """
+ 
+ from calendar import monthrange
+@@ -68,6 +70,26 @@ def parse_pattern(pattern: str) -> tuple[int, int]:
+     return int(work), int(rest)
+ 
+ 
++def cycle_day_label(pattern: str, cycle_day: int) -> str:
++    """День цикла словами: «3-я смена», «2-й выходной»; если выходной в цикле один — просто «выходной»."""
++    work, rest = parse_pattern(pattern)
++    if cycle_day <= work:
++        return f"{cycle_day}-я смена"
++    if rest == 1:
++        return "выходной"
++    return f"{cycle_day - work}-й выходной"
++
++
++def check_cycle_day(pattern: str, cycle_day: int) -> None:
++    """День цикла есть в шаблоне: в 5/2 их семь — пять смен и два выходных."""
++    work, rest = parse_pattern(pattern)
++    if not 1 <= cycle_day <= work + rest:
++        raise HTTPException(
++            status_code=status.HTTP_400_BAD_REQUEST,
++            detail=f"В графике {pattern} {work + rest} дней цикла: выберите день с 1-го по {work + rest}-й",
++        )
++
++
+ def shift_minutes(start: time, end: time) -> int:
+     """Минуты смены «со скольки — до скольки»; если конец раньше начала, смена ночная."""
+     return (end.hour * 60 + end.minute - start.hour * 60 - start.minute) % MINUTES_PER_DAY
+@@ -485,21 +507,35 @@ def generate_month(db: Session, center: Center, year: int, month: int, *, actor_
+     return {"created": created, "users_without_start": sorted(missing)}
+ 
+ 
++def cycle_anchor(work_date: date, cycle_day: int) -> date:
++    """Первая смена цикла, если work_date — cycle_day-й день цикла."""
++    return work_date - timedelta(days=cycle_day - 1)
++
++
+ def restart_pattern(
+-    db: Session, user: User, schedule: StaffCenterSchedule, work_date: date, *, today: date | None = None
++    db: Session,
++    user: User,
++    schedule: StaffCenterSchedule,
++    work_date: date,
++    *,
++    cycle_day: int = 1,
++    today: date | None = None,
+ ) -> int:
+-    """«Назначить первую смену»: цикл медцентра начинается с work_date, авто-смены с этого дня пересчитываются.
+-
+-    Первая смена может стоять и в прошлом месяце: месяц начинается посреди цикла (5/2 с понедельника,
+-    а 1-е — вторник), и цикл начинают с понедельника прошлого месяца. Прошлые месяцы закрыты и не меняются:
+-    авто-смены пересчитываются с work_date, но не раньше 1-го числа текущего месяца. Пересчитывается месяц,
+-    с которого идет пересчет, и каждый месяц, где авто-смены уже стояли, — уже созданный следующий месяц
+-    строится по новому циклу, а не пустеет. Отгулы, больничные, отпуска и ручные смены остаются.
+-    Дни до work_date не меняются. Возвращает число поставленных смен.
++    """«Установить смену»: work_date — cycle_day-й день цикла, авто-смены с этого дня пересчитываются.
++
++    Дни цикла идут по шаблону: сначала смены, потом выходные (в 5/2 дни 1–5 — смены, 6–7 — выходные).
++    Первая смена цикла — за cycle_day − 1 дней до work_date и может быть в прошлом месяце: 1-е число —
++    среда, а сотрудник 5/2 работает с понедельника, — на 1-е ставят «3-я смена», цикл идет от понедельника
++    прошлого месяца, открывать прошлый месяц не нужно. Без cycle_day work_date — первая смена, как раньше.
++
++    Авто-смены пересчитываются с work_date, но не раньше 1-го числа текущего месяца: прошлые месяцы
++    закрыты и не меняются, дни до work_date тоже. Пересчитывается месяц, с которого идет пересчет, и каждый
++    следующий, где авто-смены уже стояли, — уже созданный следующий месяц строится по новому циклу, а не
++    пустеет. Отгулы, больничные, отпуска и ручные смены остаются. Возвращает число поставленных смен.
+     """
+     current = today or local_today()
+     rebuild_from = max(work_date, date(current.year, current.month, 1))
+-    schedule.schedule_anchor_date = work_date
++    schedule.schedule_anchor_date = cycle_anchor(work_date, cycle_day)
+     rebuilt = (
+         StaffScheduleDay.user_id == user.id,
+         StaffScheduleDay.center_id == schedule.center_id,
+@@ -561,7 +597,7 @@ def start_plan_if_missing(
+     """Первая смена по умолчанию: в медцентре есть график, а первой смены нет, — цикл начинается сегодня.
+ 
+     Ставит смены по шаблону с сегодняшнего дня до конца месяца, чтобы в «Статусе» сразу был план.
+-    Назначенную первую смену не трогает: ее меняет только «Назначить первую смену». Пишет в журнал
++    Назначенную первую смену не трогает: ее меняет только «Установить смену». Пишет в журнал
+     как «Первая смена назначена». Без графика или с уже назначенной сменой ничего не делает и вернет 0.
+     """
+     if not schedule.schedule_pattern or schedule.schedule_start is None or schedule.schedule_end is None:
+diff --git a/backend/tests/test_schedule_audit.py b/backend/tests/test_schedule_audit.py
+index d294798..fea297a 100644
+--- a/backend/tests/test_schedule_audit.py
++++ b/backend/tests/test_schedule_audit.py
+@@ -3,7 +3,7 @@
+ Запись идет с entity_type «staff_schedule» и id сотрудника, а в payload — что было и что стало.
+ Запись появляется, только если правка что-то поменяла: повторное сохранение того же дня, того же
+ отпуска или той же ставки в журнал не попадает, и отказ в правке (ошибка проверки) тоже ничего
+-не пишет. «Назначить первую смену» — отдельное действие админа, оно пишется каждый раз.
++не пишет. «Установить смену» — отдельное действие админа, оно пишется каждый раз.
+ График у каждого медцентра свой: запись несет медцентр, которого касается правка.
+ Читать журнал может только админ (см. test_admin_only_access).
+ """
+@@ -327,6 +327,38 @@ class ScheduleAuditTests(unittest.TestCase):
+             self.assertEqual(second.payload_json["anchor_before"], "2026-11-03")
+             self.assertEqual(second.payload_json["work_date"], "2026-11-10")
+ 
++    def test_set_shift_is_logged_with_the_marked_day_and_its_place_in_the_cycle(self):
++        with self.Session() as db, mock.patch("app.services.work_schedule.local_today", return_value=date(2026, 12, 4)):
++            # 2/2: 2 декабря — «2-я смена», значит первая смена цикла — 1 декабря.
++            schedule_routes.start_first_shift(
++                user_id=self.boris_id,
++                payload=WorkScheduleFirstShift(work_date=date(2026, 12, 2), cycle_day=2),
++                background_tasks=BackgroundTasks(),
++                center_id=self.center_id,
++                admin=self._admin(db),
++                db=db,
++            )
++            (entry,) = self._entries(db, "first_shift")
++            self.assertEqual(entry.payload_json["work_date"], "2026-12-01", "первая смена цикла — как в прежних записях")
++            self.assertEqual(entry.payload_json["marked_date"], "2026-12-02")
++            self.assertEqual(entry.payload_json["cycle_day"], 2)
++            self.assertEqual(entry.payload_json["pattern"], "2/2")
++            self.assertGreater(entry.payload_json["created"], 0)
++
++            # Номер дня вне цикла: ни правки, ни записи в журнале.
++            with self.assertRaises(HTTPException):
++                schedule_routes.start_first_shift(
++                    user_id=self.boris_id,
++                    payload=WorkScheduleFirstShift(work_date=date(2026, 12, 9), cycle_day=5),
++                    background_tasks=BackgroundTasks(),
++                    center_id=self.center_id,
++                    admin=self._admin(db),
++                    db=db,
++                )
++            db.rollback()
++            self.assertEqual(len(self._entries(db, "first_shift")), 1)
++            self.assertEqual(self._boris_schedule(db).schedule_anchor_date, date(2026, 12, 1))
++
+     def test_fact_is_logged_only_for_days_whose_fact_changed(self):
+         with self.Session() as db:
+             boris = self._boris(db)
+diff --git a/backend/tests/test_work_schedule.py b/backend/tests/test_work_schedule.py
+index 9f6e157..ffcd687 100644
+--- a/backend/tests/test_work_schedule.py
++++ b/backend/tests/test_work_schedule.py
+@@ -15,6 +15,7 @@ from unittest import mock
+ 
+ from fastapi import BackgroundTasks, HTTPException
+ from fastapi.routing import APIRoute
++from pydantic import ValidationError
+ from sqlalchemy import create_engine, select
+ from sqlalchemy.orm import sessionmaker
+ 
+@@ -335,6 +336,137 @@ class MonthGenerationTests(WorkScheduleTests):
+             self.assertEqual(caught.exception.status_code, 409)
+ 
+ 
++class SetShiftTests(WorkScheduleTests):
++    """«Установить смену»: любой день открытого месяца — N-я смена или выходной цикла, цикл считается от него."""
++
++    def _five_two(self, db, anchor):
++        schedule = self._schedule(db, "anna", "center-a")
++        schedule.schedule_pattern = "5/2"
++        schedule.schedule_anchor_date = anchor
++        return schedule
++
++    def test_cycle_days_are_shifts_then_days_off(self):
++        self.assertEqual(
++            [service.cycle_day_label("5/2", day) for day in range(1, 8)],
++            ["1-я смена", "2-я смена", "3-я смена", "4-я смена", "5-я смена", "1-й выходной", "2-й выходной"],
++        )
++        self.assertEqual(service.cycle_day_label("6/1", 7), "выходной", "один выходной в цикле — без номера")
++        self.assertEqual(service.cycle_day_label("2/2", 4), "2-й выходной")
++        self.assertEqual(service.cycle_anchor(date(2026, 12, 1), 2), date(2026, 11, 30))
++
++    def test_cycle_day_must_be_a_day_of_the_pattern(self):
++        service.check_cycle_day("5/2", 7)
++        service.check_cycle_day("4/4", 8)
++        for pattern, day in (("5/2", 8), ("2/2", 5), ("6/1", 0)):
++            with self.subTest(pattern=pattern, day=day), self.assertRaises(HTTPException) as caught:
++                service.check_cycle_day(pattern, day)
++            self.assertEqual(caught.exception.status_code, 400)
++        self.assertEqual(WorkScheduleFirstShift(work_date=date(2026, 12, 1)).cycle_day, 1, "без номера — первая смена")
++        with self.assertRaises(ValidationError):
++            WorkScheduleFirstShift(work_date=date(2026, 12, 1), cycle_day=0)
++
++    def test_third_shift_on_wednesday_the_first_puts_five_two_on_weekdays(self):
++        # 1 сентября 2027 — среда, сотрудник 5/2 работает с понедельника по пятницу. Сентябрь правят заранее,
++        # в августе: на 1-е ставят «3-я смена», и весь сентябрь идет пн–пт, прошлый месяц открывать не нужно.
++        with self.Session() as db:
++            anna = self._user(db, "anna")
++            center = self._center(db, "center-a")
++            schedule = self._five_two(db, date(2027, 8, 1))  # воскресенье: цикл сбит, смены вс–чт
++            for month in (8, 9):
++                service.generate_month(db, center, 2027, month)
++            db.commit()
++            august = self._month_days(db, "anna", "center-a", 2027, 8)
++
++            created = service.restart_pattern(db, anna, schedule, date(2027, 9, 1), cycle_day=3, today=date(2027, 8, 20))
++            db.commit()
++
++            # Цикл идет от понедельника 30 августа; сам август — текущий месяц — не меняется.
++            self.assertEqual(self._schedule(db, "anna", "center-a").schedule_anchor_date, date(2027, 8, 30))
++            self.assertEqual(self._month_days(db, "anna", "center-a", 2027, 8), august)
++            september = self._month_days(db, "anna", "center-a", 2027, 9)
++            weekdays = [day for day in range(1, 31) if date(2027, 9, day).weekday() < 5]
++            self.assertEqual(sorted(september), weekdays, "смены только в будни")
++            self.assertEqual([september[day] for day in (1, 2, 3)], [("shift", 3), ("shift", 4), ("shift", 5)])
++            self.assertEqual(september[6], ("shift", 1), "понедельник — снова первая смена")
++            self.assertEqual(created, len(weekdays))
++
++    def test_day_off_on_saturday_moves_the_weekend_and_keeps_the_days_before(self):
++        # График сохранили в субботу 5 декабря без первой смены — цикл 5/2 пошел с субботы (смены сб–ср).
++        # Субботу отмечают «1-й выходной»: с нее выходные встают на сб–вс, а дни до нее не трогаются.
++        with self.Session() as db:
++            anna = self._user(db, "anna")
++            center = self._center(db, "center-a")
++            schedule = self._five_two(db, date(2026, 12, 5))
++            service.generate_month(db, center, 2026, 12)
++            service.put_day(db, anna, center.id, date(2026, 12, 3), "shift", time(9), time(18))
++            db.commit()
++            self.assertEqual(self._month_days(db, "anna", "center-a", 2026, 12)[5], ("shift", 1))
++
++            service.restart_pattern(db, anna, schedule, date(2026, 12, 5), cycle_day=6, today=date(2026, 12, 5))
++            db.commit()
++
++            self.assertEqual(self._schedule(db, "anna", "center-a").schedule_anchor_date, date(2026, 11, 30))
++            december = self._month_days(db, "anna", "center-a", 2026, 12)
++            self.assertNotIn(5, december)
++            self.assertNotIn(6, december)
++            self.assertEqual([december[day] for day in range(7, 12)], [("shift", number) for number in range(1, 6)])
++            self.assertEqual(december[3], ("shift", None), "ручная смена до отмеченного дня остается")
++            self.assertNotIn(1, december, "дни до отмеченного не заполняются задним числом")
++
++    def test_days_between_the_cycle_start_and_the_marked_day_keep_their_state(self):
++        with self.Session() as db:
++            anna = self._user(db, "anna")
++            center = self._center(db, "center-a")
++            service.generate_month(db, center, 2026, 12)  # 4/4 от 1 ноября: 14 декабря смена 4, 15-го отдых
++            schedule = self._five_two(db, date(2026, 11, 1))
++            db.commit()
++
++            service.restart_pattern(db, anna, schedule, date(2026, 12, 16), cycle_day=3, today=date(2026, 12, 5))
++            db.commit()
++
++            december = self._month_days(db, "anna", "center-a", 2026, 12)
++            self.assertEqual(self._schedule(db, "anna", "center-a").schedule_anchor_date, date(2026, 12, 14))
++            self.assertEqual(december[14], ("shift", 4), "день до отмеченного остается как был")
++            self.assertNotIn(15, december)
++            self.assertEqual([december[day] for day in (16, 17, 18)], [("shift", 3), ("shift", 4), ("shift", 5)])
++            self.assertNotIn(19, december)
++            self.assertEqual(december[21], ("shift", 1))
++
++    def test_set_shift_route_takes_the_cycle_day(self):
++        with self.Session() as db, mock.patch.object(service, "local_today", return_value=date(2026, 12, 4)):
++            self._five_two(db, None)
++            db.commit()
++            result = routes.start_first_shift(
++                user_id=self._user(db, "anna").id,
++                payload=WorkScheduleFirstShift(work_date=date(2026, 12, 2), cycle_day=3),
++                background_tasks=BackgroundTasks(),
++                center_id=self._center(db, "center-a").id,
++                admin=self._user(db, "admin"),
++                db=db,
++            )
++            self.assertEqual(self._schedule(db, "anna", "center-a").schedule_anchor_date, date(2026, 11, 30))
++            december = self._month_days(db, "anna", "center-a", 2026, 12)
++            self.assertNotIn(1, december, "1 декабря — раньше отмеченного дня, его не трогают")
++            self.assertEqual([december[day] for day in (2, 3, 4)], [("shift", 3), ("shift", 4), ("shift", 5)])
++            self.assertEqual(december[7], ("shift", 1))
++            self.assertEqual(result.changed, sum(kind == "shift" for kind, _ in december.values()))
++
++    def test_set_shift_route_refuses_a_day_outside_the_cycle(self):
++        with self.Session() as db:
++            with self.assertRaises(HTTPException) as caught:
++                routes.start_first_shift(
++                    user_id=self._user(db, "anna").id,
++                    payload=WorkScheduleFirstShift(work_date=date(2026, 11, 10), cycle_day=9),
++                    background_tasks=BackgroundTasks(),
++                    center_id=self._center(db, "center-a").id,
++                    admin=self._user(db, "admin"),
++                    db=db,
++                )
++            self.assertEqual(caught.exception.status_code, 400)
++            self.assertIn("4/4", caught.exception.detail)
++            self.assertEqual(self._schedule(db, "anna", "center-a").schedule_anchor_date, date(2026, 11, 1))
++
++
+ class DayEditingTests(WorkScheduleTests):
+     def test_absence_replaces_shift_and_keeps_the_cycle(self):
+         with self.Session() as db:
+diff --git a/frontend/public/demo/audit-journal.js b/frontend/public/demo/audit-journal.js
+index 7ad2593..fe3b448 100644
+--- a/frontend/public/demo/audit-journal.js
++++ b/frontend/public/demo/audit-journal.js
+@@ -102,8 +102,14 @@ function ajDescribeChange(action, payload) {
+     case "month_generate":
+       return `за ${String(payload.month ?? "").padStart(2, "0")}.${payload.year ?? ""}, создано смен: ${payload.created ?? 0}`;
+     case "first_shift": {
++      // work_date — первая смена цикла. «Установить смену» пишет и отмеченный день с его номером в цикле:
++      // «30.11.2026 (02.12.2026 — 3-я смена)». У первой смены и у старых записей отметки нет.
++      const cycleDay = Number(payload.cycle_day) || 1;
++      const marked = cycleDay > 1 && payload.marked_date
++        ? ` (${ajDate(payload.marked_date)} — ${wsCycleDayLabel(payload.pattern, cycleDay)})`
++        : "";
+       const was = payload.anchor_before ? `, было ${ajDate(payload.anchor_before)}` : "";
+-      return `${ajDate(payload.work_date)}${was}, создано смен: ${payload.created ?? 0}`;
++      return `${ajDate(payload.work_date)}${marked}${was}, создано смен: ${payload.created ?? 0}`;
+     }
+     case "day_update":
+       return `${ajDate(payload.date)}: ${ajDayText(payload.before)} → ${ajDayText(payload.after)}`;
+diff --git a/frontend/public/demo/index.html b/frontend/public/demo/index.html
+index be8e0c1..e4a3bfd 100644
+--- a/frontend/public/demo/index.html
++++ b/frontend/public/demo/index.html
+@@ -4,7 +4,7 @@
+     <meta charset="UTF-8" />
+     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+     <title>MedCenters Demo</title>
+-    <link rel="stylesheet" href="./styles.css?v=20261205-pack-delete-two-roles-v1" />
++    <link rel="stylesheet" href="./styles.css?v=20261205-set-shift-cycle-day-v1" />
+   </head>
+   <body>
+     <div class="app-shell">
+@@ -96,9 +96,9 @@
+             : "/api/v1";
+     </script>
+     <script src="./services-data.js?v=20260922-gto-v1"></script>
+-    <script src="./work-schedule.js?v=20261204-employee-role-v1"></script>
++    <script src="./work-schedule.js?v=20261205-set-shift-cycle-day-v1"></script>
+     <script src="./work-status.js?v=20261108-marks-work-status-v1"></script>
+-    <script src="./audit-journal.js?v=20261107-centers-fact-from-marks-v1"></script>
++    <script src="./audit-journal.js?v=20261205-set-shift-cycle-day-v1"></script>
+     <script src="./print-agents.js?v=20261205-print-on-this-pc-v1"></script>
+     <script src="./app.js?v=20261205-manual-number-without-pack-v1"></script>
+     <script src="./blanks-page.js?v=20261205-pack-delete-two-roles-v1"></script>
+diff --git a/frontend/public/demo/styles.css b/frontend/public/demo/styles.css
+index d052baa..737479a 100644
+--- a/frontend/public/demo/styles.css
++++ b/frontend/public/demo/styles.css
+@@ -7204,24 +7204,6 @@ body[data-page="dashboard"] .dashboard-table-head-scroll {
+   color: var(--warn);
+ }
+ 
+-/* Дата первой смены в баннере: можно поставить и день прошлого месяца. */
+-.ws__banner-date,
+-.ws__banner-date label {
+-  display: flex;
+-  flex-wrap: wrap;
+-  gap: 8px;
+-  align-items: center;
+-}
+-
+-.ws__banner-date input {
+-  padding: 7px 8px;
+-  border: 1px solid #aeb6bf;
+-  border-radius: 6px;
+-  background: #ffffff;
+-  color: var(--text);
+-  font: inherit;
+-}
+-
+ .ws__selection {
+   background: var(--accent-soft);
+ }
+@@ -7885,6 +7867,174 @@ table.wst-marks__table td:last-child,
+   justify-content: flex-end;
+ }
+ 
++/* Окно «Установить смену»: какой это день цикла (номера смен и выходных) и календарь двух недель. */
++#actionModal.modal--schedule-cycle .modal__card {
++  width: min(500px, calc(100% - 32px));
++}
++
++.ws-cycle__question {
++  margin: 0;
++  color: #1f2933;
++  font-size: 14px;
++}
++
++.ws-cycle__groups {
++  display: grid;
++  gap: 8px;
++}
++
++.ws-cycle__group {
++  display: flex;
++  flex-wrap: wrap;
++  gap: 6px;
++  align-items: center;
++  margin: 0;
++  padding: 0;
++  border: 0;
++}
++
++.ws-cycle__group legend {
++  float: left;
++  min-width: 82px;
++  padding: 0;
++  color: #374151;
++  font-size: 13px;
++}
++
++.ws-cycle__option {
++  position: relative;
++  display: inline-flex;
++}
++
++.ws-cycle__option input {
++  position: absolute;
++  inset: 0;
++  margin: 0;
++  opacity: 0;
++  cursor: pointer;
++}
++
++.ws-cycle__option span {
++  display: inline-flex;
++  align-items: center;
++  justify-content: center;
++  min-width: 36px;
++  height: 32px;
++  padding: 0 8px;
++  border: 1px solid #aeb6bf;
++  border-radius: 6px;
++  background: #ffffff;
++  color: #1f2933;
++  font-weight: 700;
++  font-variant-numeric: tabular-nums;
++  cursor: pointer;
++}
++
++.ws-cycle__option input:checked + span {
++  border-color: var(--accent);
++  background: var(--accent);
++  color: #ffffff;
++}
++
++.ws-cycle__option--rest input:checked + span {
++  border-color: #6b7280;
++  background: #6b7280;
++}
++
++.ws-cycle__option input:focus-visible + span {
++  outline: 2px solid var(--accent);
++  outline-offset: 2px;
++}
++
++.ws-cycle__preview {
++  display: grid;
++  gap: 6px;
++}
++
++.ws-cycle__result,
++.ws-cycle__summary {
++  margin: 0;
++  color: #1f2933;
++  font-size: 13px;
++}
++
++.ws-cycle__calendar {
++  width: 100%;
++  table-layout: fixed;
++  border-collapse: separate;
++  border-spacing: 3px;
++}
++
++.ws-cycle__calendar th {
++  color: #4b5563;
++  font-size: 12px;
++  font-weight: 700;
++  text-align: center;
++}
++
++.ws-cycle__calendar th.is-weekend {
++  color: #9d2f2f;
++}
++
++.ws-cycle__day {
++  height: 40px;
++  padding: 3px 2px;
++  border: 1px solid #c9d0d8;
++  border-radius: 6px;
++  background: #ffffff;
++  text-align: center;
++  vertical-align: top;
++}
++
++.ws-cycle__date {
++  display: block;
++  color: #1f2933;
++  font-size: 12px;
++  font-weight: 700;
++  white-space: nowrap;
++}
++
++.ws-cycle__mark {
++  display: block;
++  color: #4b5563;
++  font-size: 11px;
++  white-space: nowrap;
++}
++
++.ws-cycle__day.is-shift {
++  background: #eef4fb;
++  box-shadow: inset 0 3px 0 var(--accent);
++}
++
++.ws-cycle__day.is-shift .ws-cycle__mark {
++  color: #1f4f82;
++  font-weight: 700;
++}
++
++.ws-cycle__day.is-rest {
++  background: #eceff4;
++}
++
++.ws-cycle__day.is-kept {
++  background: #e6f5ec;
++}
++
++.ws-cycle__day.is-kept .ws-cycle__mark {
++  color: #1f6b43;
++  font-weight: 700;
++}
++
++.ws-cycle__day.is-before {
++  border-style: dashed;
++  background: transparent;
++  opacity: 0.55;
++}
++
++.ws-cycle__day.is-marked {
++  outline: 2px solid var(--accent);
++  outline-offset: 1px;
++}
++
+ @media (max-width: 760px) {
+   .ws__name {
+     min-width: 150px;
+diff --git a/frontend/public/demo/work-schedule.js b/frontend/public/demo/work-schedule.js
+index 4c9d9fa..f6051de 100644
+--- a/frontend/public/demo/work-schedule.js
++++ b/frontend/public/demo/work-schedule.js
+@@ -8,12 +8,17 @@
+ // Таблицу видят админ и сотрудник; правят график, ставки и суммы — только админ. Сотрудник
+ // смотрит статистику только по своим часам, без ставки и сумм.
+ // Каждый запрос называет медцентр (center_id): сотрудник с двумя медцентрами стоит в таблице каждого.
++// Правка и «Создать график» — в открытом месяце, если он текущий или будущий; прошлые месяцы закрыты.
+ 
+ const WS_WEEKDAYS = ["Вс", "Пн", "Вт", "Ср", "Чт", "Пт", "Сб"];
++const WS_WEEKDAY_NAMES = ["воскресенье", "понедельник", "вторник", "среда", "четверг", "пятница", "суббота"];
++// Дни недели с понедельника: колонки календаря в окне «Установить смену» и сводка «смены пн–пт».
++const WS_WEEK_ORDER = ["пн", "вт", "ср", "чт", "пт", "сб", "вс"];
+ const WS_MONTH_NAMES = [
+   "январь", "февраль", "март", "апрель", "май", "июнь",
+   "июль", "август", "сентябрь", "октябрь", "ноябрь", "декабрь",
+ ];
++const WS_MONTH_SHORT = ["янв", "фев", "мар", "апр", "мая", "июн", "июл", "авг", "сен", "окт", "ноя", "дек"];
+ const WS_KIND_CODES = { dayoff: "Отг", sick: "Бол", vacation: "Отп" };
+ const WS_KIND_LABELS = { shift: "Смена", dayoff: "Отгул", sick: "Больничный", vacation: "Отпуск" };
+ const WS_MAX_ABSENCE_DAYS = 366;
+@@ -59,12 +64,21 @@ function wsMonthTitle(year, month) {
+   return `${WS_MONTH_NAMES[month - 1]} ${year}`;
+ }
+ 
+-// «Создать график» заполняет месяц, который открыт, если он позже текущего; иначе — следующий.
+-function wsResolveCreateTarget(today, displayed) {
+-  const current = today.year * 12 + today.month;
+-  const shown = displayed.year * 12 + displayed.month;
+-  if (shown > current) return { year: displayed.year, month: displayed.month };
+-  return wsShiftMonth(today.year, today.month, 1);
++// Месяц раньше текущего закрыт: в нем только смотрят, правки и «Создать график» — в текущем и будущих.
++function wsIsPastMonth(year, month, today = wsToday()) {
++  return year * 12 + month < today.year * 12 + today.month;
++}
++
++// Сообщение после «Создать график»: месяц тот, что открыт; кому не задан цикл — подсказка, где его задать.
++function wsCreateResultText(result, target, centerName) {
++  const where = `График${centerName ? ` ${centerName}` : ""} на ${wsMonthTitle(target.year, target.month)}`;
++  const created = Number(result?.created) || 0;
++  const main = created ? `${where} создан: смен ${created}.` : `${where}: новых смен нет, заполненные дни не меняются.`;
++  const missing = Array.isArray(result?.users_without_start) ? result.users_without_start : [];
++  const notes = missing.length
++    ? ` Цикл не задан: ${missing.join(", ")}. Выберите сотрудника и нажмите «Установить смену».`
++    : "";
++  return `${main}${notes}`;
+ }
+ 
+ function wsTime(value) {
+@@ -109,31 +123,124 @@ function wsAbsenceRequest(values) {
+   return { body: { kind: values.kind, date_from: from, date_to: to } };
+ }
+ 
+-// Первая смена: день кликом по клетке открытого месяца или датой в баннере. Дата может стоять и в прошлом
+-// месяце: месяц начинается посреди цикла (5/2 с понедельника, а 1-е — вторник), и цикл начинают с понедельника
+-// прошлого месяца. Прошлый месяц при этом не меняется: сервер пересчитывает смены с 1-го числа открытого.
+-function wsFirstShiftRange(year, month) {
+-  const previous = wsShiftMonth(year, month, -1);
+-  const lastDay = new Date(Date.UTC(year, month, 0)).getUTCDate();
+-  return { min: wsDateKey(previous.year, previous.month, 1), max: wsDateKey(year, month, lastDay) };
++// «Установить смену»: админ нажимает на любой день открытого месяца и выбирает, какой это день цикла —
++// «3-я смена» или «1-й выходной». Цикл считается от этого дня, прошлый месяц открывать не нужно: если 1-е —
++// среда, а сотрудник 5/2 работает с понедельника, на 1-е ставят «3-я смена». Сервер пересчитывает авто-смены
++// с отмеченного дня; дни раньше него, отгулы, больничные, отпуска и ручные смены остаются.
++
++// Шаблон «5/2» -> { work: 5, rest: 2, length: 7 }: сначала смены подряд, потом выходные. Без шаблона — null.
++function wsCycleParts(pattern) {
++  const match = /^(\d+)\/(\d+)$/.exec(String(pattern || "").trim());
++  if (!match) return null;
++  const work = Number(match[1]);
++  const rest = Number(match[2]);
++  if (work < 1) return null;
++  return { work, rest, length: work + rest };
++}
++
++// День цикла словами, как на сервере (cycle_day_label): «3-я смена», «1-й выходной»; один выходной — «выходной».
++function wsCycleDayLabel(pattern, cycleDay) {
++  const parts = wsCycleParts(pattern);
++  const day = Number(cycleDay) || 1;
++  if (!parts || day <= parts.work) return `${day}-я смена`;
++  if (parts.rest === 1) return "выходной";
++  return `${day - parts.work}-й выходной`;
++}
++
++// Варианты окна по порядку цикла: смены 1..work, затем выходные 1..rest (value — день цикла для сервера).
++function wsCycleOptions(pattern) {
++  const parts = wsCycleParts(pattern);
++  if (!parts) return [];
++  return Array.from({ length: parts.length }, (_, index) => {
++    const value = index + 1;
++    const shift = value <= parts.work;
++    return {
++      value,
++      kind: shift ? "shift" : "rest",
++      number: shift ? value : value - parts.work,
++      label: wsCycleDayLabel(pattern, value),
++    };
++  });
+ }
+ 
+-function wsFirstShiftDateRequest(value, range) {
+-  const dateKey = String(value || "").trim();
+-  if (!/^\d{4}-\d{2}-\d{2}$/.test(dateKey)) return { error: "Укажите дату первой смены." };
+-  if (dateKey < range.min || dateKey > range.max) {
+-    return { error: `Первую смену можно поставить с ${wsFormatDateLabel(range.min)} по ${wsFormatDateLabel(range.max)}.` };
+-  }
+-  return { dateKey };
++function wsAddDays(dateKey, offset) {
++  const [year, month, day] = String(dateKey).split("-").map(Number);
++  const shifted = new Date(Date.UTC(year, month - 1, day + offset));
++  return wsDateKey(shifted.getUTCFullYear(), shifted.getUTCMonth() + 1, shifted.getUTCDate());
++}
++
++function wsDaysBetween(fromKey, toKey) {
++  return Math.round((Date.parse(`${toKey}T00:00:00Z`) - Date.parse(`${fromKey}T00:00:00Z`)) / 86400000);
+ }
+ 
+-function wsFirstShiftConfirmText(fullName, dateKey, monthStart) {
+-  const kept = "Отгулы, больничные, отпуска и ручные смены останутся.";
+-  const question = `Начать график ${fullName} с ${wsFormatDateLabel(dateKey)}?`;
+-  if (dateKey < monthStart) {
+-    return `${question}\n\nЦикл считается от этого дня. Прошлый месяц не меняется: смены по графику пересчитаются с ${wsFormatDateLabel(monthStart)}. ${kept}`;
++// День недели по дате «ГГГГ-ММ-ДД»: 0 — воскресенье.
++function wsWeekdayOf(dateKey) {
++  const [year, month, day] = String(dateKey).split("-").map(Number);
++  return wsWeekday(year, month, day);
++}
++
++// Первая смена цикла, если день dateKey — cycleDay-й день цикла (как cycle_anchor на сервере).
++function wsCycleAnchor(dateKey, cycleDay) {
++  return wsAddDays(dateKey, 1 - (Number(cycleDay) || 1));
++}
++
++// Тело запроса «Установить смену» или ошибка: день цикла должен быть в шаблоне.
++function wsCycleRequest(pattern, dateKey, cycleDay) {
++  const parts = wsCycleParts(pattern);
++  if (!parts) return { error: "У сотрудника не задан график: задайте его в разделе «Сотрудники»." };
++  const day = Number(cycleDay);
++  if (!Number.isInteger(day) || day < 1 || day > parts.length) {
++    return { error: "Выберите, какая это смена или выходной по графику." };
+   }
+-  return `${question}\n\nАвто-смены с этого дня пересчитаются заново. ${kept}`;
++  return { body: { work_date: dateKey, cycle_day: day } };
++}
++
++// Календарь окна: две недели с понедельника недели отмеченного дня, как они пойдут после «Сохранить».
++// Дни раньше отмеченного не меняются; ручные записи (kept: дата -> день таблицы) остаются как есть.
++function wsCyclePreview(pattern, dateKey, cycleDay, kept = new Map()) {
++  const parts = wsCycleParts(pattern);
++  if (!parts) return [];
++  const start = wsAddDays(dateKey, -((wsWeekdayOf(dateKey) + 6) % 7));
++  const weeks = [];
++  for (let week = 0; week < 2; week += 1) {
++    const cells = [];
++    for (let index = 0; index < 7; index += 1) {
++      const key = wsAddDays(start, week * 7 + index);
++      const [year, month, day] = key.split("-").map(Number);
++      const offset = wsDaysBetween(dateKey, key);
++      const cell = { dateKey: key, day, month, weekend: index > 4, marked: offset === 0 };
++      const entry = kept.get(key);
++      if (offset < 0) {
++        cells.push({ ...cell, state: "before" });
++      } else if (entry) {
++        cells.push({ ...cell, state: "kept", kind: entry.kind, entry });
++      } else {
++        const position = ((Number(cycleDay) - 1 + offset) % parts.length) + 1;
++        cells.push(position <= parts.work ? { ...cell, state: "shift", shiftNo: position } : { ...cell, state: "rest" });
++      }
++    }
++    weeks.push(cells);
++  }
++  return weeks;
++}
++
++// Цикл в 7 дней (5/2, 6/1) каждую неделю ложится на те же дни: «смены пн–пт, выходные сб–вс». Иначе — пусто.
++function wsCycleWeekSummary(pattern, dateKey, cycleDay) {
++  const parts = wsCycleParts(pattern);
++  if (!parts || parts.length !== 7 || !parts.rest) return "";
++  const startDay = (wsWeekdayOf(dateKey) + 6) % 7;
++  const isShift = WS_WEEK_ORDER.map((_, weekday) => {
++    const offset = (weekday - startDay + 7) % 7;
++    return ((Number(cycleDay) - 1 + offset) % 7) + 1 <= parts.work;
++  });
++  // Смены цикла идут подряд, выходные тоже: по кругу недели каждая группа — один отрезок.
++  const span = (flag) => {
++    const first = isShift.findIndex((value, index) => value === flag && isShift[(index + 6) % 7] !== flag);
++    const count = isShift.filter((value) => value === flag).length;
++    const last = (first + count - 1) % 7;
++    return count === 1 ? WS_WEEK_ORDER[first] : `${WS_WEEK_ORDER[first]}–${WS_WEEK_ORDER[last]}`;
++  };
++  return `Каждую неделю: смены ${span(true)}, ${parts.rest === 1 ? "выходной" : "выходные"} ${span(false)}.`;
+ }
+ 
+ // Факт: в каждой строке либо оба времени, либо ни одного (тогда факт идет из отметок «На работу»).
+@@ -236,7 +343,8 @@ function wsInitialState() {
+     error: "",
+     requestId: 0,
+     selectedUserId: null,
+-    firstShiftUserId: null,
++    // Сотрудник, которому ставят смену цикла («Установить смену»): следующий клик по его дню открывает окно.
++    cycleUserId: null,
+     stats: null,
+     statsKey: "",
+     statsOpen: false,
+@@ -294,11 +402,11 @@ function wsStatsListing() {
+   return wsState.statsOpen && wsState.statsView === "list";
+ }
+ 
+-// Правка дней — админ в режиме «Редактировать» и только в текущем месяце.
++// Правка дней — админ в режиме «Редактировать», в текущем и будущих месяцах: следующий месяц готовят заранее.
++// Прошлые месяцы закрыты.
+ function wsCanEdit() {
+   if (!wsIsAdmin() || wsState.mode !== "edit") return false;
+-  const today = wsToday();
+-  return wsState.year === today.year && wsState.month === today.month;
++  return !wsIsPastMonth(wsState.year, wsState.month);
+ }
+ 
+ // Выход из программы: новый номер запроса отбрасывает ответы, которые еще летят от прошлого сеанса.
+@@ -433,15 +541,15 @@ function wsRenderLegend() {
+ function wsRenderSelection(row) {
+   if (!row) return "";
+   const canEdit = wsCanEdit();
+-  const hasPattern = Boolean(row.pattern);
+-  const firstShiftHint = hasPattern
+-    ? "Выбрать день, с которого начинается график"
+-    : "У сотрудника не задан график: задайте его в разделе «Сотрудник»";
++  const hasPattern = Boolean(wsCycleParts(row.pattern));
++  const cycleHint = hasPattern
++    ? `Нажмите на день и выберите, какая это смена по графику ${row.pattern}: график пойдет от этого дня`
++    : "У сотрудника не задан график: задайте его в разделе «Сотрудники»";
+   return `
+     <div class="ws__selection" data-ws-selection="${wsEscape(row.user_id)}">
+       <span class="ws__selection-name">Выбран: <b>${wsEscape(row.full_name)}</b></span>
+       ${canEdit
+-        ? `<button class="ghost-button" type="button" data-ws-first-shift-start="${wsEscape(row.user_id)}" ${hasPattern ? "" : "disabled"} title="${wsEscape(firstShiftHint)}">Назначить первую смену</button>
++        ? `<button class="ghost-button" type="button" data-ws-cycle-start="${wsEscape(row.user_id)}" ${hasPattern ? "" : "disabled"} title="${wsEscape(cycleHint)}">Установить смену</button>
+            <button class="ghost-button" type="button" data-ws-absence="vacation" data-ws-user="${wsEscape(row.user_id)}">Добавить отпуск</button>
+            <button class="ghost-button" type="button" data-ws-absence="sick" data-ws-user="${wsEscape(row.user_id)}">Больничный</button>`
+         : ""}
+@@ -450,21 +558,14 @@ function wsRenderSelection(row) {
+     </div>`;
+ }
+ 
+-// Баннер выбора первой смены: клик по дню таблицы или дата, в том числе в прошлом месяце.
++// Баннер «Установить смену»: следующий клик по дню строки сотрудника открывает окно выбора дня цикла.
+ function wsRenderBanner() {
+-  const row = wsFindRow(wsState.firstShiftUserId);
++  const row = wsFindRow(wsState.cycleUserId);
+   if (!row) return "";
+-  const range = wsFirstShiftRange(wsState.year, wsState.month);
+   return `
+     <div class="ws__banner" role="status">
+-      <span>Нажмите на день, с которого начинается график: <b>${wsEscape(row.full_name)}</b>.</span>
+-      <form class="ws__banner-date" data-ws-first-shift-form novalidate>
+-        <label>Цикл начался в прошлом месяце? Дата первой смены
+-          <input type="date" name="first_shift" min="${range.min}" max="${range.max}" />
+-        </label>
+-        <button class="primary-button" type="submit">Начать с этой даты</button>
+-      </form>
+-      <button class="ghost-button" type="button" data-ws-first-shift-cancel>Отмена</button>
++      <span>Нажмите на любой день в строке <b>${wsEscape(row.full_name)}</b> и выберите, какая это смена по графику ${wsEscape(row.pattern)}: график пойдет от этого дня.</span>
++      <button class="ghost-button" type="button" data-ws-cycle-cancel>Отмена</button>
+     </div>`;
+ }
+ 
+@@ -475,9 +576,14 @@ function wsRenderFooter(grid) {
+   // «Списки» переключают статистику между графиком и таблицей отметок; из таблицы кнопка возвращает график.
+   const listButton = `<button class="ghost-button" type="button" data-ws-list-toggle>${wsStatsListing() ? "График" : "Списки"}</button>`;
+   const reportButton = `<button class="ghost-button" type="button" data-ws-report>Сформировать месяц</button>`;
++  // «Создать график» заполняет месяц, который открыт; в прошлом месяце кнопка выключена.
++  const past = wsIsPastMonth(grid.year, grid.month);
++  const createTitle = past
++    ? "Прошлый месяц закрыт: график создается на текущий или будущий месяц"
++    : `Заполнить ${wsMonthTitle(grid.year, grid.month)} сменами по графикам сотрудников. Заполненные дни не меняются.`;
+   const tools = admin
+     ? `<div class="ws__tools">
+-         <button class="primary-button" type="button" data-ws-create ${wsState.busy ? "disabled" : ""}>Создать график</button>
++         <button class="primary-button" type="button" data-ws-create${wsState.busy || wsState.loading || past ? " disabled" : ""} title="${wsEscape(createTitle)}">Создать график на ${wsEscape(WS_MONTH_NAMES[grid.month - 1])}</button>
+          <button class="ghost-button" type="button" data-ws-edit-toggle>${editing ? "Закрыть редактирование" : "Редактировать"}</button>
+          ${statsButton}
+          ${listButton}
+@@ -633,11 +739,13 @@ function renderWorkScheduleContent() {
+     body = `${tabs}${note}${message}`;
+   } else {
+     const selectedRow = admin ? wsFindRow(wsState.selectedUserId) : null;
++    const closed = admin && wsIsPastMonth(grid.year, grid.month);
+     body = `
+       ${tabs}
+       ${wsRenderLegend()}
+       ${wsState.error ? `<div class="note employee-note employee-note--error">${wsEscape(wsState.error)}</div>` : ""}
+-      ${editing ? `<div class="ws__hint">Нажмите на день, чтобы задать смену, отгул, больничный или отпуск. Нажмите на имя, чтобы выбрать сотрудника.</div>` : ""}
++      ${editing ? `<div class="ws__hint">Нажмите на день, чтобы задать смену, отгул, больничный или отпуск. Нажмите на имя, чтобы выбрать сотрудника: «Установить смену» задает, с какого дня и какой сменой идет его график.</div>` : ""}
++      ${closed ? `<div class="ws__hint">Прошлый месяц закрыт: смены в нем не меняются. «Редактировать» откроет текущий месяц.</div>` : ""}
+       ${wsRenderBanner()}
+       ${wsRenderSelection(selectedRow)}
+       ${wsRenderTable(grid)}
+@@ -673,7 +781,7 @@ async function loadWorkSchedule() {
+     wsState.centers = grid.centers || [];
+     wsState.centerId = grid.center?.id ?? wsState.centerId;
+     if (wsState.selectedUserId && !wsFindRow(wsState.selectedUserId)) wsState.selectedUserId = null;
+-    if (wsState.firstShiftUserId && !wsFindRow(wsState.firstShiftUserId)) wsState.firstShiftUserId = null;
++    if (wsState.cycleUserId && !wsFindRow(wsState.cycleUserId)) wsState.cycleUserId = null;
+     if (wsStatsReady()) {
+       loadWorkStats();
+     }
+@@ -725,14 +833,13 @@ async function wsSend(path, method, body) {
+   }
+ }
+ 
+-// Правка дней — только в текущем месяце: при переходе в другой месяц режим правки выключается.
++// Правка — в текущем и будущих месяцах: при переходе в прошлый месяц режим правки выключается.
+ function wsSetMonth(year, month) {
+-  const today = wsToday();
+-  if (year !== today.year || month !== today.month) wsState.mode = "view";
++  if (wsIsPastMonth(year, month)) wsState.mode = "view";
+   wsState.year = year;
+   wsState.month = month;
+   wsState.selectedUserId = null;
+-  wsState.firstShiftUserId = null;
++  wsState.cycleUserId = null;
+   wsState.statsOpen = false;
+   wsState.stats = null;
+   wsState.factEditing = false;
+@@ -747,7 +854,7 @@ function wsSelectCenter(centerId) {
+   wsState.centerId = id;
+   wsState.grid = null;
+   wsState.selectedUserId = null;
+-  wsState.firstShiftUserId = null;
++  wsState.cycleUserId = null;
+   wsState.statsOpen = false;
+   wsState.stats = null;
+   wsState.statsError = "";
+@@ -755,29 +862,34 @@ function wsSelectCenter(centerId) {
+   loadWorkSchedule();
+ }
+ 
++// «Редактировать» правит открытый месяц, если он текущий или будущий; из прошлого переходит в текущий.
+ function wsToggleEdit() {
+   if (!wsIsAdmin()) return;
+   if (wsState.mode === "edit") {
+     wsState.mode = "view";
+-    wsState.firstShiftUserId = null;
++    wsState.cycleUserId = null;
+     renderApp();
+     return;
+   }
+   const today = wsToday();
+   wsState.mode = "edit";
+   wsState.selectedUserId = null;
+-  wsState.firstShiftUserId = null;
+-  if (wsState.year !== today.year || wsState.month !== today.month) {
++  wsState.cycleUserId = null;
++  if (wsIsPastMonth(wsState.year, wsState.month, today)) {
+     wsSetMonth(today.year, today.month);
+   } else {
+     renderApp();
+   }
+ }
+ 
++// «Создать график» заполняет открытый месяц (текущий или будущий) и остается в нем: выбор и правка не сбрасываются.
+ async function wsCreateSchedule() {
+   if (!wsIsAdmin() || wsState.busy) return;
+-  const today = wsToday();
+-  const target = wsResolveCreateTarget(today, { year: wsState.year, month: wsState.month });
++  const target = { year: wsState.year, month: wsState.month };
++  if (wsIsPastMonth(target.year, target.month)) {
++    showToast("Прошлый месяц закрыт: график создается на текущий или будущий месяц.");
++    return;
++  }
+   wsState.busy = true;
+   renderApp();
+   try {
+@@ -785,13 +897,9 @@ async function wsCreateSchedule() {
+       method: "POST",
+       body: { year: target.year, month: target.month, center_id: wsCenterId() },
+     });
+-    const missing = result.users_without_start || [];
+-    const notes = missing.length
+-      ? ` Не назначена первая смена: ${missing.join(", ")}. Выберите сотрудника и нажмите «Назначить первую смену».`
+-      : "";
+-    const centerName = wsCenterLabel();
+-    showToast(`График${centerName ? ` ${centerName}` : ""} на ${wsMonthTitle(target.year, target.month)} создан: смен ${result.created}.${notes}`);
+-    wsSetMonth(target.year, target.month);
++    showToast(wsCreateResultText(result, target, wsCenterLabel()));
++    wsState.stats = null;
++    await loadWorkSchedule();
+   } catch (error) {
+     showToast(humanizeApiError(error, "Не удалось создать график"));
+   } finally {
+@@ -804,10 +912,9 @@ function wsSelectUser(userId) {
+   const id = Number(userId);
+   wsState.selectedUserId = Number(wsState.selectedUserId) === id ? null : id;
+   wsState.factEditing = false;
+-  if (!wsState.selectedUserId) {
+-    wsState.statsOpen = false;
+-    wsState.firstShiftUserId = null;
+-  }
++  if (!wsState.selectedUserId) wsState.statsOpen = false;
++  // Смену цикла ставят выбранному: выбор другого сотрудника или снятие выбора закрывает баннер.
++  if (Number(wsState.cycleUserId) !== Number(wsState.selectedUserId)) wsState.cycleUserId = null;
+   wsState.stats = null;
+   if (wsState.statsOpen && wsState.selectedUserId) loadWorkStats();
+   renderApp();
+@@ -852,48 +959,156 @@ async function wsCellClick(userId, dateKey) {
+   if (!wsCanEdit()) return;
+   const row = wsFindRow(userId);
+   if (!row) return;
+-  if (wsState.firstShiftUserId) {
+-    if (Number(wsState.firstShiftUserId) !== Number(userId)) {
+-      const target = wsFindRow(wsState.firstShiftUserId);
++  if (wsState.cycleUserId) {
++    if (Number(wsState.cycleUserId) !== Number(userId)) {
++      const target = wsFindRow(wsState.cycleUserId);
+       showToast(`Выберите день в строке: ${target ? target.full_name : row.full_name}.`);
+       return;
+     }
+-    await wsApplyFirstShift(userId, dateKey);
++    openWsCycleModal(userId, dateKey);
+     return;
+   }
+   openWsDayModal(userId, dateKey);
+ }
+ 
+-// «Назначить первую смену» с дня dateKey: из клика по клетке или из даты в баннере (она бывает в прошлом месяце).
+-async function wsApplyFirstShift(userId, dateKey) {
++// Окно открывается с тем днем цикла, что уже стоит в клетке (смена по графику), иначе — с первой смены.
++function wsCycleInitialDay(row, dateKey) {
++  const day = wsFindDay(row, dateKey);
++  const parts = wsCycleParts(row.pattern);
++  const number = Number(day?.shift_no);
++  if (parts && day && day.kind === "shift" && day.source === "pattern" && number >= 1 && number <= parts.work) {
++    return number;
++  }
++  return 1;
++}
++
++// Клетка календаря окна: число и что в этот день будет после «Сохранить».
++function wsCyclePreviewCell(cell) {
++  const date = cell.day === 1 ? `${cell.day} ${WS_MONTH_SHORT[cell.month - 1]}` : String(cell.day);
++  let mark = "";
++  let note = "не меняется";
++  if (cell.state === "shift") {
++    mark = `смена ${cell.shiftNo}`;
++    note = `${cell.shiftNo}-я смена`;
++  } else if (cell.state === "rest") {
++    mark = "выходной";
++    note = "выходной";
++  } else if (cell.state === "kept") {
++    const manualShift = cell.kind === "shift";
++    mark = manualShift ? "ручная" : WS_KIND_CODES[cell.kind] || "";
++    note = manualShift
++      ? `ручная смена ${wsTime(cell.entry.start_time)}–${wsTime(cell.entry.end_time)} останется`
++      : `${String(WS_KIND_LABELS[cell.kind] || cell.kind).toLowerCase()} останется`;
++  }
++  const classes = ["ws-cycle__day", `is-${cell.state}`];
++  if (cell.weekend) classes.push("is-weekend");
++  if (cell.marked) classes.push("is-marked");
++  return (
++    `<td class="${classes.join(" ")}" title="${wsEscape(`${wsFormatDateLabel(cell.dateKey)}: ${note}`)}">` +
++    `<span class="ws-cycle__date">${wsEscape(date)}</span><span class="ws-cycle__mark">${wsEscape(mark)}</span></td>`
++  );
++}
++
++// Что будет после «Сохранить»: отмеченный день словами, первая смена цикла, неделя для 5/2 и 6/1 и календарь.
++// Ручные записи открытого месяца (отгул, больничный, отпуск, ручная смена) остаются — календарь их так и показывает.
++function wsCyclePreviewHtml(row, dateKey, cycleDay) {
++  const kept = new Map((row.days || []).filter((day) => day.source === "manual").map((day) => [day.work_date, day]));
++  const weeks = wsCyclePreview(row.pattern, dateKey, cycleDay, kept);
++  const anchor = wsCycleAnchor(dateKey, cycleDay);
++  const start = Number(cycleDay) > 1
++    ? ` Первая смена цикла — ${wsFormatDateLabel(anchor)}, ${WS_WEEKDAY_NAMES[wsWeekdayOf(anchor)]}.`
++    : "";
++  const summary = wsCycleWeekSummary(row.pattern, dateKey, cycleDay);
++  const head = WS_WEEK_ORDER.map((name, index) => `<th scope="col"${index > 4 ? ' class="is-weekend"' : ""}>${name}</th>`).join("");
++  const body = weeks.map((cells) => `<tr>${cells.map(wsCyclePreviewCell).join("")}</tr>`).join("");
++  return `
++    <p class="ws-cycle__result"><b>${wsEscape(wsFormatDateLabel(dateKey))} — ${wsEscape(wsCycleDayLabel(row.pattern, cycleDay))}.</b>${wsEscape(start)}</p>
++    ${summary ? `<p class="ws-cycle__summary">${wsEscape(summary)}</p>` : ""}
++    <table class="ws-cycle__calendar" aria-label="Как пойдут дни после сохранения"><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table>`;
++}
++
++function wsCycleModalHtml(row, dateKey, cycleDay) {
++  const options = wsCycleOptions(row.pattern);
++  const group = (kind, legend) => {
++    const items = options.filter((option) => option.kind === kind);
++    if (!items.length) return "";
++    const buttons = items
++      .map(
++        (option) =>
++          `<label class="ws-cycle__option ws-cycle__option--${kind}" title="${wsEscape(option.label)}">` +
++          `<input type="radio" name="cycle_day" value="${option.value}" aria-label="${wsEscape(option.label)}"${option.value === cycleDay ? " checked" : ""} />` +
++          `<span>${option.number}</span></label>`,
++      )
++      .join("");
++    return `<fieldset class="ws-cycle__group"><legend>${legend}</legend>${buttons}</fieldset>`;
++  };
++  const label = wsFormatDateLabel(dateKey);
++  const centerName = wsCenterLabel();
++  return `
++    <form class="ws-day-form ws-cycle" data-ws-cycle-form="${wsEscape(row.user_id)}" data-ws-date="${dateKey}">
++      <p class="ws-day-form__date">${wsEscape(label)}, ${WS_WEEKDAY_NAMES[wsWeekdayOf(dateKey)]} · ${wsEscape(row.full_name)}${centerName ? ` · ${wsEscape(centerName)}` : ""}</p>
++      <p class="ws-cycle__question">Какая это смена по графику ${wsEscape(row.pattern)} (${wsEscape(wsTime(row.shift_start))}–${wsEscape(wsTime(row.shift_end))})?</p>
++      <div class="ws-cycle__groups">${group("shift", "Смена")}${group("rest", "Выходной")}</div>
++      <div class="ws-cycle__preview" data-ws-cycle-preview>${wsCyclePreviewHtml(row, dateKey, cycleDay)}</div>
++      <p class="ws-day-form__hint">С ${wsEscape(label)} смены по графику пересчитаются, в том числе в уже созданных следующих месяцах. Дни раньше не меняются; отгулы, больничные, отпуска и ручные смены останутся.</p>
++      <div class="note employee-note employee-note--error hidden" data-ws-day-error></div>
++      <div class="ws-day-form__actions">
++        <button class="primary-button" type="submit">Сохранить</button>
++        <button class="ghost-button" type="button" data-ws-day-cancel>Отмена</button>
++      </div>
++    </form>`;
++}
++
++function openWsCycleModal(userId, dateKey) {
+   const row = wsFindRow(userId);
+   if (!row || !wsCanEdit()) return;
+-  const monthStart = wsDateKey(wsState.year, wsState.month, 1);
+-  if (!window.confirm(wsFirstShiftConfirmText(row.full_name, dateKey, monthStart))) return;
+-  wsState.firstShiftUserId = null;
+-  wsState.busy = true;
+-  renderApp();
+-  const error = await wsSend(wsWithCenter(`/work-schedule/${encodeURIComponent(userId)}/first-shift`), "POST", { work_date: dateKey });
+-  wsState.busy = false;
+-  if (error) {
+-    showToast(error);
+-    renderApp();
+-    return;
+-  }
+-  showToast(`График ${row.full_name} начат с ${wsFormatDateLabel(dateKey)}.`);
+-  await loadWorkSchedule();
++  const initial = wsCycleInitialDay(row, dateKey);
++  openActionModal(
++    `Установить смену — ${row.full_name}`,
++    wsCycleModalHtml(row, dateKey, initial),
++    "modal--schedule-day modal--schedule-cycle",
++  );
++  const form = actionModalContent?.querySelector("[data-ws-cycle-form]");
++  if (!form) return;
++  const selected = () => Number(form.querySelector('input[name="cycle_day"]:checked')?.value) || 0;
++  const errorNote = form.querySelector("[data-ws-day-error]");
++  form.querySelector("[data-ws-day-cancel]")?.addEventListener("click", () => closeActionModal());
++  form.addEventListener("change", () => {
++    errorNote?.classList.add("hidden");
++    const preview = form.querySelector("[data-ws-cycle-preview]");
++    if (preview && selected()) preview.innerHTML = wsCyclePreviewHtml(row, dateKey, selected());
++  });
++  form.addEventListener("submit", async (event) => {
++    event.preventDefault();
++    const submit = form.querySelector('button[type="submit"]');
++    if (submit) submit.disabled = true;
++    const error = await wsSubmitCycleDay(userId, dateKey, selected(), () => closeActionModal());
++    if (!error) return;
++    if (submit) submit.disabled = false;
++    if (errorNote) {
++      errorNote.textContent = error;
++      errorNote.classList.remove("hidden");
++    }
++  });
+ }
+ 
+-// Дата первой смены из баннера: проверяем диапазон (прошлый и открытый месяц) и ставим так же, как кликом.
+-function wsSubmitFirstShiftDate(form) {
+-  const input = form.querySelector('input[name="first_shift"]');
+-  const request = wsFirstShiftDateRequest(input?.value, wsFirstShiftRange(wsState.year, wsState.month));
+-  if (request.error) {
+-    showToast(request.error);
+-    input?.focus();
+-    return;
+-  }
+-  wsApplyFirstShift(wsState.firstShiftUserId, request.dateKey);
++// «Сохранить» в окне: отмеченный день и его номер в цикле уходят на сервер, затем таблица перечитывается.
++// Возвращает текст ошибки или пустую строку; onSaved закрывает окно до перерисовки таблицы.
++async function wsSubmitCycleDay(userId, dateKey, cycleDay, onSaved = () => {}) {
++  const row = wsFindRow(userId);
++  if (!row || !wsCanEdit()) return "Этот месяц сейчас не правится.";
++  const request = wsCycleRequest(row.pattern, dateKey, cycleDay);
++  if (request.error) return request.error;
++  const error = await wsSend(wsWithCenter(`/work-schedule/${encodeURIComponent(userId)}/first-shift`), "POST", request.body);
++  if (error) return error;
++  wsState.cycleUserId = null;
++  onSaved();
++  showToast(
++    `${row.full_name}: ${wsFormatDateLabel(dateKey)} — ${wsCycleDayLabel(row.pattern, request.body.cycle_day)}. ` +
++      `График ${row.pattern} пересчитан с этого дня.`,
++  );
++  await loadWorkSchedule();
++  return "";
+ }
+ 
+ function wsDayModalHtml(row, dateKey) {
+@@ -1029,14 +1244,15 @@ function openWsAbsenceModal(userId, kind) {
+   });
+ }
+ 
+-function wsStartFirstShift(userId) {
++// «Установить смену»: следующий клик по дню строки сотрудника открывает окно выбора дня цикла.
++function wsStartCycle(userId) {
+   const row = wsFindRow(userId);
+   if (!row || !wsCanEdit()) return;
+-  if (!row.pattern) {
+-    showToast("У сотрудника не задан график: задайте его в разделе «Сотрудник».");
++  if (!wsCycleParts(row.pattern)) {
++    showToast("У сотрудника не задан график: задайте его в разделе «Сотрудники».");
+     return;
+   }
+-  wsState.firstShiftUserId = Number(userId);
++  wsState.cycleUserId = Number(userId);
+   renderApp();
+ }
+ 
+@@ -1216,17 +1432,13 @@ function bindWorkScheduleEvents() {
+   root.querySelectorAll("[data-ws-list-toggle]").forEach((button) => button.addEventListener("click", wsToggleList));
+   root.querySelector("[data-ws-report]")?.addEventListener("click", openWsMonthReport);
+   root.querySelector("[data-ws-clear-selection]")?.addEventListener("click", () => wsSelectUser(wsState.selectedUserId));
+-  root.querySelectorAll("[data-ws-first-shift-start]").forEach((button) => {
+-    button.addEventListener("click", () => wsStartFirstShift(button.dataset.wsFirstShiftStart));
++  root.querySelectorAll("[data-ws-cycle-start]").forEach((button) => {
++    button.addEventListener("click", () => wsStartCycle(button.dataset.wsCycleStart));
+   });
+-  root.querySelector("[data-ws-first-shift-cancel]")?.addEventListener("click", () => {
+-    wsState.firstShiftUserId = null;
++  root.querySelector("[data-ws-cycle-cancel]")?.addEventListener("click", () => {
++    wsState.cycleUserId = null;
+     renderApp();
+   });
+-  root.querySelector("[data-ws-first-shift-form]")?.addEventListener("submit", (event) => {
+-    event.preventDefault();
+-    wsSubmitFirstShiftDate(event.currentTarget);
+-  });
+   root.querySelectorAll("[data-ws-absence]").forEach((button) => {
+     button.addEventListener("click", () => openWsAbsenceModal(button.dataset.wsUser, button.dataset.wsAbsence));
+   });
+diff --git a/frontend/tests/audit-journal.test.mjs b/frontend/tests/audit-journal.test.mjs
+index 5ccbbce..f33ef7c 100644
+--- a/frontend/tests/audit-journal.test.mjs
++++ b/frontend/tests/audit-journal.test.mjs
+@@ -84,6 +84,27 @@ test("каждое действие описывается по-русски и
+     describe("first_shift", { work_date: "2026-11-03", anchor_before: "2026-11-01", created: 12 }),
+     "03.11.2026, было 01.11.2026, создано смен: 12",
+   );
++  // «Установить смену»: первая смена цикла и отмеченный день с его номером в цикле.
++  assert.equal(
++    describe("first_shift", {
++      work_date: "2026-11-30",
++      marked_date: "2026-12-02",
++      cycle_day: 3,
++      pattern: "5/2",
++      anchor_before: "2026-12-05",
++      created: 22,
++    }),
++    "30.11.2026 (02.12.2026 — 3-я смена), было 05.12.2026, создано смен: 22",
++  );
++  assert.equal(
++    describe("first_shift", { work_date: "2026-11-30", marked_date: "2026-12-05", cycle_day: 6, pattern: "5/2", created: 21 }),
++    "30.11.2026 (05.12.2026 — 1-й выходной), создано смен: 21",
++  );
++  assert.equal(
++    describe("first_shift", { work_date: "2026-12-07", marked_date: "2026-12-07", cycle_day: 1, pattern: "5/2", created: 19 }),
++    "07.12.2026, создано смен: 19",
++    "первая смена — без отметки",
++  );
+   assert.equal(describe("month_generate", { year: 2026, month: 11, created: 27 }), "за 11.2026, создано смен: 27");
+   assert.equal(
+     describe("facts_update", { items: [{ date: "2026-11-04", before: null, after: "09:00-21:00" }] }),
+diff --git a/frontend/tests/work-schedule.test.mjs b/frontend/tests/work-schedule.test.mjs
+index a688ed1..28631c3 100644
+--- a/frontend/tests/work-schedule.test.mjs
++++ b/frontend/tests/work-schedule.test.mjs
+@@ -4,8 +4,8 @@ import { dirname, resolve } from "node:path";
+ import test from "node:test";
+ import { fileURLToPath } from "node:url";
+ 
+-// График работы (work-schedule.js): таблица месяца, правка дня, отпуск и больничный, первая смена,
+-// статистика план-факт и печать. Чистые функции берутся из файла как есть; права и подключение
++// График работы (work-schedule.js): таблица месяца, правка дня, отпуск и больничный, «Установить смену»
++// (день цикла с календарем), статистика план-факт и печать. Чистые функции берутся из файла как есть; права и подключение
+ // проверяются по app.js и index.html, потому что модуль работает только вместе с ними.
+ 
+ const testDir = dirname(fileURLToPath(import.meta.url));
+@@ -45,29 +45,29 @@ function loadSchedule(roleCode = "admin", userId = null) {
+ ${statusSource}
+ return {
+   appState, wsState, wsCanEdit, wsCanOpen, wsDayValuesToRequest, wsAbsenceRequest, wsFactItemsFromValues,
+-  wsResolveCreateTarget, wsShiftMonth, wsFormatDateLabel, wsIsWeekend, buildWsHoursChart, wsCellContent,
++  wsIsPastMonth, wsCreateResultText, wsShiftMonth, wsFormatDateLabel, wsIsWeekend, buildWsHoursChart, wsCellContent,
+   wsEscape, renderWorkScheduleContent, wsRenderCenterTabs, wsWithCenter, wsCenterQuery, wsConflictText, wsStatsKey,
+   wsStatsReady, wsCanSeeMoney, wsMonthReportHtml, wsRenderMarksTable, wsStatsListing,
+-  wsFirstShiftRange, wsFirstShiftDateRequest, wsFirstShiftConfirmText,
++  wsCycleParts, wsCycleDayLabel, wsCycleOptions, wsCycleAnchor, wsCycleRequest, wsCyclePreview, wsCycleWeekSummary,
++  wsCycleModalHtml, wsCycleInitialDay, wsDateKey,
+ };`,
+   )(appState, canViewWorkSchedule);
+ }
+ 
+-// Модуль админа с заглушками app.js: запросы, подтверждения и сообщения записываются, чтобы проверить путь целиком.
+-function loadScheduleWithApi({ confirm = () => true } = {}) {
++// Модуль админа с заглушками app.js: запросы, окна и сообщения записываются, чтобы проверить путь целиком.
++// Таблица месяца приходит за тот месяц, что назван в запросе; «Создать график» отвечает созданными сменами.
++function loadScheduleWithApi({ fail = null } = {}) {
+   const calls = [];
+   const toasts = [];
+-  const confirms = [];
++  const modals = [];
+   const appState = { auth: { roleCode: "admin", userId: null } };
+-  const window = {
+-    confirm: (text) => {
+-      confirms.push(text);
+-      return confirm(text);
+-    },
+-  };
+   const apiRequest = async (path, options = {}) => {
+     calls.push({ path, method: options.method || "GET", body: options.body });
+-    return path.startsWith("/work-schedule/month?") ? sampleGrid(currentMonth()) : { changed: 1 };
++    if (fail && fail(path)) throw new Error("ошибка сервера");
++    const month = /^\/work-schedule\/month\?year=(\d+)&month=(\d+)/.exec(path);
++    if (month) return sampleGrid({ year: Number(month[1]), month: Number(month[2]) });
++    if (path === "/work-schedule/month/generate") return { created: 22, users_without_start: ["Борис"] };
++    return { changed: 1 };
+   };
+   const module = new Function(
+     "appState",
+@@ -77,23 +77,31 @@ function loadScheduleWithApi({ confirm = () => true } = {}) {
+     "showToast",
+     "renderApp",
+     "humanizeApiError",
++    "openActionModal",
++    "closeActionModal",
++    "actionModalContent",
+     `${scheduleSource}
+-return { wsState, wsCellClick, wsApplyFirstShift, wsSubmitFirstShiftDate, wsShiftMonth, wsDateKey, wsFormatDateLabel };`,
++return {
++  wsState, wsCellClick, wsSubmitCycleDay, wsStartCycle, wsCreateSchedule, wsToggleEdit, wsSetMonth, wsSelectUser,
++  wsShiftMonth, wsDateKey, wsFormatDateLabel, renderWorkScheduleContent,
++};`,
+   )(
+     appState,
+     () => true,
+-    window,
++    {},
+     apiRequest,
+     (text) => toasts.push(text),
+     () => {},
+-    (error, fallback) => fallback,
++    (error, fallback) => `${fallback}: ${error.message}`,
++    (title, html, className) => modals.push({ title, html, className }),
++    () => modals.push({ closed: true }),
++    null,
+   );
+-  return { ...module, calls, toasts, confirms };
++  return { ...module, calls, toasts, modals };
+ }
+ 
+-// Админ в режиме «Редактировать» текущего месяца выбирает первую смену Анны (строка 1).
+-function pickFirstShift(schedule) {
+-  const { year, month } = currentMonth();
++// Админ в режиме «Редактировать» открытого месяца (по умолчанию текущего) ставит смену цикла Анне (строка 1).
++function pickCycle(schedule, { year, month } = currentMonth()) {
+   Object.assign(schedule.wsState, {
+     grid: sampleGrid({ year, month }),
+     centerId: 1,
+@@ -101,11 +109,21 @@ function pickFirstShift(schedule) {
+     month,
+     mode: "edit",
+     selectedUserId: 1,
+-    firstShiftUserId: 1,
++    cycleUserId: 1,
+   });
+   return { year, month };
+ }
+ 
++function nextMonth() {
++  const { year, month } = currentMonth();
++  return month === 12 ? { year: year + 1, month: 1 } : { year, month: month + 1 };
++}
++
++function previousMonth() {
++  const { year, month } = currentMonth();
++  return month === 1 ? { year: year - 1, month: 12 } : { year, month: month - 1 };
++}
++
+ const settle = () => new Promise((resolve) => setImmediate(resolve));
+ 
+ function currentMonth() {
+@@ -113,15 +131,59 @@ function currentMonth() {
+   return { year: now.getFullYear(), month: now.getMonth() + 1 };
+ }
+ 
+-test("«Создать график» строит следующий месяц; открытый будущий месяц строится как есть", () => {
+-  const { wsResolveCreateTarget } = loadSchedule();
+-  const today = { year: 2026, month: 11, day: 6 };
+-  assert.deepEqual(wsResolveCreateTarget(today, { year: 2026, month: 11 }), { year: 2026, month: 12 });
+-  assert.deepEqual(wsResolveCreateTarget(today, { year: 2026, month: 10 }), { year: 2026, month: 12 });
+-  assert.deepEqual(wsResolveCreateTarget(today, { year: 2027, month: 1 }), { year: 2027, month: 1 });
+-  assert.deepEqual(
+-    wsResolveCreateTarget({ year: 2026, month: 12, day: 3 }, { year: 2026, month: 12 }),
+-    { year: 2027, month: 1 },
++test("прошлый месяц закрыт: раньше текущего, через год тоже; текущий и будущие открыты", () => {
++  const { wsIsPastMonth } = loadSchedule();
++  const today = { year: 2026, month: 12, day: 5 };
++  assert.equal(wsIsPastMonth(2026, 11, today), true);
++  assert.equal(wsIsPastMonth(2025, 12, today), true);
++  assert.equal(wsIsPastMonth(2026, 12, today), false, "текущий месяц открыт");
++  assert.equal(wsIsPastMonth(2027, 1, today), false, "следующий месяц открыт");
++});
++
++test("«Создать график» строит тот месяц, что открыт: текущий — его, следующий — его", async () => {
++  for (const target of [currentMonth(), nextMonth()]) {
++    const schedule = loadScheduleWithApi();
++    pickCycle(schedule, target);
++    schedule.wsState.cycleUserId = null;
++    await schedule.wsCreateSchedule();
++    assert.deepEqual(schedule.calls[0], {
++      path: "/work-schedule/month/generate",
++      method: "POST",
++      body: { year: target.year, month: target.month, center_id: 1 },
++    });
++    assert.match(schedule.calls[1].path, new RegExp(`^/work-schedule/month\\?year=${target.year}&month=${target.month}&center_id=1$`));
++    assert.equal(schedule.wsState.year, target.year, "открытый месяц не меняется");
++    assert.equal(schedule.wsState.month, target.month);
++    assert.equal(schedule.wsState.mode, "edit", "правка не выключается");
++    assert.equal(schedule.wsState.selectedUserId, 1, "выбор сотрудника остается");
++    assert.match(schedule.toasts[0], /^График Медцентр А на \S+ \d{4} создан: смен 22\./);
++    assert.match(schedule.toasts[0], /Цикл не задан: Борис\. Выберите сотрудника и нажмите «Установить смену»\./);
++  }
++});
++
++test("«Создать график» в прошлом месяце: кнопка выключена, запроса нет", async () => {
++  const schedule = loadScheduleWithApi();
++  const past = previousMonth();
++  Object.assign(schedule.wsState, { grid: sampleGrid(past), centerId: 1, ...past, mode: "view" });
++  const html = schedule.renderWorkScheduleContent();
++  assert.match(html, /<button class="primary-button" type="button" data-ws-create disabled title="Прошлый месяц закрыт: график создается на текущий или будущий месяц">Создать график на /);
++  assert.match(html, /Прошлый месяц закрыт: смены в нем не меняются\. «Редактировать» откроет текущий месяц\./);
++  await schedule.wsCreateSchedule();
++  assert.equal(schedule.calls.length, 0);
++  assert.deepEqual(schedule.toasts, ["Прошлый месяц закрыт: график создается на текущий или будущий месяц."]);
++});
++
++test("сообщение «Создать график»: месяц и медцентр, без новых смен — так и сказано", () => {
++  const { wsCreateResultText } = loadSchedule();
++  const december = { year: 2026, month: 12 };
++  assert.equal(wsCreateResultText({ created: 5, users_without_start: [] }, december, "Мед-Авто"), "График Мед-Авто на декабрь 2026 создан: смен 5.");
++  assert.equal(
++    wsCreateResultText({ created: 0, users_without_start: [] }, december, ""),
++    "График на декабрь 2026: новых смен нет, заполненные дни не меняются.",
++  );
++  assert.match(
++    wsCreateResultText({ created: 0, users_without_start: ["Анна", "Борис"] }, december, ""),
++    /Цикл не задан: Анна, Борис\./,
+   );
+ });
+ 
+@@ -224,7 +286,7 @@ test("текст из базы экранируется", () => {
+   assert.equal(wsEscape('<img src=x onerror="a">'), "&lt;img src=x onerror=&quot;a&quot;&gt;");
+ });
+ 
+-test("править день может только админ в режиме «Редактировать» и только в текущем месяце", () => {
++test("править может только админ в режиме «Редактировать», в текущем и будущих месяцах; прошлые закрыты", () => {
+   const { year, month } = currentMonth();
+   const admin = loadSchedule("admin");
+   admin.wsState.mode = "edit";
+@@ -232,10 +294,14 @@ test("править день может только админ в режиме
+   admin.wsState.month = month;
+   assert.equal(admin.wsCanEdit(), true);
+ 
+-  admin.wsState.month = month === 12 ? 1 : month + 1;
+-  assert.equal(admin.wsCanEdit(), false, "в другом месяце правки нет");
++  Object.assign(admin.wsState, nextMonth());
++  assert.equal(admin.wsCanEdit(), true, "следующий месяц правится заранее");
++
++  Object.assign(admin.wsState, previousMonth());
++  assert.equal(admin.wsCanEdit(), false, "прошлый месяц закрыт");
+ 
+   admin.wsState.mode = "view";
++  admin.wsState.year = year;
+   admin.wsState.month = month;
+   assert.equal(admin.wsCanEdit(), false, "без режима «Редактировать» правки нет");
+ 
+@@ -246,100 +312,207 @@ test("править день может только админ в режиме
+   assert.equal(employee.wsCanEdit(), false, "сотрудник график не правит");
+ });
+ 
+-test("первая смена: дата с 1-го числа прошлого месяца по конец открытого, через год и в високосный февраль", () => {
+-  const { wsFirstShiftRange, wsFirstShiftDateRequest } = loadSchedule();
+-  // 1 декабря 2026 — вторник: цикл 5/2 с понедельника начинают 30 ноября.
+-  const december = wsFirstShiftRange(2026, 12);
+-  assert.deepEqual(december, { min: "2026-11-01", max: "2026-12-31" });
+-  assert.deepEqual(wsFirstShiftRange(2027, 1), { min: "2026-12-01", max: "2027-01-31" });
+-  assert.deepEqual(wsFirstShiftRange(2028, 3), { min: "2028-02-01", max: "2028-03-31" });
+-  assert.equal(wsFirstShiftRange(2028, 2).max, "2028-02-29");
+-
+-  assert.deepEqual(wsFirstShiftDateRequest("2026-11-30", december), { dateKey: "2026-11-30" });
+-  assert.deepEqual(wsFirstShiftDateRequest("2026-12-07", december), { dateKey: "2026-12-07" });
+-  assert.deepEqual(wsFirstShiftDateRequest("2026-11-01", december), { dateKey: "2026-11-01" }, "граница — 1-е прошлого месяца");
+-  assert.match(wsFirstShiftDateRequest("", december).error, /Укажите дату первой смены/);
+-  assert.match(wsFirstShiftDateRequest("2026-10-31", december).error, /с 1 ноября 2026 по 31 декабря 2026/);
+-  assert.match(wsFirstShiftDateRequest("2027-01-01", december).error, /с 1 ноября 2026 по 31 декабря 2026/);
+-});
+-
+-test("подтверждение первой смены: из прошлого месяца — прошлый месяц не меняется, из открытого — как раньше", () => {
+-  const { wsFirstShiftConfirmText } = loadSchedule();
+-  const previous = wsFirstShiftConfirmText("Анна", "2026-11-30", "2026-12-01");
+-  assert.match(previous, /^Начать график Анна с 30 ноября 2026\?/);
+-  assert.match(previous, /Прошлый месяц не меняется: смены по графику пересчитаются с 1 декабря 2026\./);
+-  assert.match(previous, /ручные смены останутся/);
+-  const current = wsFirstShiftConfirmText("Анна", "2026-12-07", "2026-12-01");
+-  assert.match(current, /^Начать график Анна с 7 декабря 2026\?\n\nАвто-смены с этого дня пересчитаются заново\./);
+-  assert.doesNotMatch(current, /Прошлый месяц/);
+-});
+-
+-test("баннер первой смены: клик по дню или дата, в том числе в прошлом месяце", () => {
++test("день цикла: сначала смены, потом выходные; подписи — как на сервере", () => {
++  const { wsCycleParts, wsCycleDayLabel, wsCycleOptions } = loadSchedule();
++  assert.deepEqual(wsCycleParts("5/2"), { work: 5, rest: 2, length: 7 });
++  assert.equal(wsCycleParts(""), null);
++  assert.equal(wsCycleParts(null), null);
++  assert.deepEqual(
++    [1, 2, 3, 4, 5, 6, 7].map((day) => wsCycleDayLabel("5/2", day)),
++    ["1-я смена", "2-я смена", "3-я смена", "4-я смена", "5-я смена", "1-й выходной", "2-й выходной"],
++  );
++  assert.equal(wsCycleDayLabel("6/1", 7), "выходной", "один выходной в цикле — без номера");
++  assert.equal(wsCycleDayLabel("2/2", 4), "2-й выходной");
++  assert.deepEqual(
++    wsCycleOptions("2/2").map(({ value, kind, number }) => [value, kind, number]),
++    [[1, "shift", 1], [2, "shift", 2], [3, "rest", 1], [4, "rest", 2]],
++  );
++  assert.deepEqual(wsCycleOptions(null), []);
++});
++
++test("«3-я смена» в среду 1-го: цикл от понедельника прошлого месяца, в запросе — день и его номер", () => {
++  const { wsCycleAnchor, wsCycleRequest } = loadSchedule();
++  // 1 сентября 2027 — среда, 1 декабря 2026 — вторник, 1 января 2027 — пятница.
++  assert.equal(wsCycleAnchor("2027-09-01", 3), "2027-08-30");
++  assert.equal(wsCycleAnchor("2026-12-01", 2), "2026-11-30");
++  assert.equal(wsCycleAnchor("2027-01-01", 5), "2026-12-28", "через год");
++  assert.equal(wsCycleAnchor("2026-12-07", 1), "2026-12-07", "первая смена — сам день");
++  assert.deepEqual(wsCycleRequest("5/2", "2027-09-01", 3), { body: { work_date: "2027-09-01", cycle_day: 3 } });
++  assert.deepEqual(wsCycleRequest("5/2", "2026-12-05", 6), { body: { work_date: "2026-12-05", cycle_day: 6 } });
++  assert.match(wsCycleRequest("5/2", "2026-12-05", 8).error, /Выберите, какая это смена или выходной/);
++  assert.match(wsCycleRequest("5/2", "2026-12-05", 0).error, /Выберите/);
++  assert.match(wsCycleRequest(null, "2026-12-05", 1).error, /не задан график/);
++});
++
++test("календарь окна: две недели с понедельника, дни до отмеченного не меняются, ручные записи остаются", () => {
++  const { wsCyclePreview } = loadSchedule();
++  const kept = new Map([["2027-09-08", { work_date: "2027-09-08", kind: "vacation", source: "manual" }]]);
++  const [first, second] = wsCyclePreview("5/2", "2027-09-01", 3, kept);
++  assert.deepEqual(
++    first.map((cell) => cell.dateKey),
++    ["2027-08-30", "2027-08-31", "2027-09-01", "2027-09-02", "2027-09-03", "2027-09-04", "2027-09-05"],
++  );
++  assert.deepEqual(first.map((cell) => cell.state), ["before", "before", "shift", "shift", "shift", "rest", "rest"]);
++  assert.deepEqual(first.slice(2, 5).map((cell) => cell.shiftNo), [3, 4, 5]);
++  assert.equal(first[2].marked, true, "отмеченный день выделен");
++  assert.deepEqual(first.map((cell) => cell.weekend), [false, false, false, false, false, true, true]);
++  assert.deepEqual(second.map((cell) => cell.state), ["shift", "shift", "kept", "shift", "shift", "rest", "rest"]);
++  assert.deepEqual(second.map((cell) => cell.shiftNo ?? null), [1, 2, null, 4, 5, null, null]);
++  assert.equal(second[2].kind, "vacation", "отпуск в календаре остается отпуском");
++  // 2/2 с воскресенья 6 декабря 2026: по две смены и два выходных, неделю цикл не держит.
++  const twoTwo = wsCyclePreview("2/2", "2026-12-06", 1).flat();
++  assert.deepEqual(twoTwo.slice(6, 12).map((cell) => cell.state), ["shift", "shift", "rest", "rest", "shift", "shift"]);
++});
++
++test("сводка недели: 5/2 и 6/1 ложатся на дни недели, у 2/2 и 4/4 сводки нет", () => {
++  const { wsCycleWeekSummary } = loadSchedule();
++  assert.equal(wsCycleWeekSummary("5/2", "2027-09-01", 3), "Каждую неделю: смены пн–пт, выходные сб–вс.");
++  assert.equal(wsCycleWeekSummary("5/2", "2026-12-05", 6), "Каждую неделю: смены пн–пт, выходные сб–вс.", "суббота — 1-й выходной");
++  assert.equal(wsCycleWeekSummary("5/2", "2026-12-02", 1), "Каждую неделю: смены ср–вс, выходные пн–вт.");
++  assert.equal(wsCycleWeekSummary("5/2", "2026-12-05", 1), "Каждую неделю: смены сб–ср, выходные чт–пт.", "через воскресенье");
++  assert.equal(wsCycleWeekSummary("6/1", "2026-12-07", 1), "Каждую неделю: смены пн–сб, выходной вс.");
++  assert.equal(wsCycleWeekSummary("2/2", "2026-12-07", 1), "");
++  assert.equal(wsCycleWeekSummary("4/4", "2026-12-07", 1), "");
++});
++
++test("окно «Установить смену»: номера смен и выходных, выбран день из клетки, календарь и подсказка", () => {
++  const { wsState, wsCycleModalHtml, wsCycleInitialDay } = loadSchedule("admin");
++  const grid = sampleGrid({ year: 2026, month: 12 });
++  wsState.grid = grid;
++  const row = { ...grid.rows[0], pattern: "5/2" };
++  const html = wsCycleModalHtml(row, "2026-12-02", 3);
++  assert.match(html, /<p class="ws-day-form__date">2 декабря 2026, среда · Анна · Медцентр А<\/p>/);
++  assert.match(html, /Какая это смена по графику 5\/2 \(08:00–20:00\)\?/);
++  assert.equal((html.match(/name="cycle_day"/g) || []).length, 7, "пять смен и два выходных");
++  assert.match(html, /<legend>Смена<\/legend>/);
++  assert.match(html, /<legend>Выходной<\/legend>/);
++  assert.match(html, /value="3" aria-label="3-я смена" checked \/>/);
++  assert.match(html, /value="6" aria-label="1-й выходной" \/>/);
++  assert.match(html, /<b>2 декабря 2026 — 3-я смена\.<\/b> Первая смена цикла — 30 ноября 2026, понедельник\./);
++  assert.match(html, /Каждую неделю: смены пн–пт, выходные сб–вс\./);
++  assert.match(html, /<table class="ws-cycle__calendar"/);
++  assert.match(html, /title="30 ноября 2026: не меняется"/, "дни до отмеченного — без изменений");
++  assert.match(html, /С 2 декабря 2026 смены по графику пересчитаются, в том числе в уже созданных следующих месяцах\. Дни раньше не меняются/);
++  assert.match(html, /data-ws-cycle-form="1" data-ws-date="2026-12-02"/);
++
++  // В клетке смена по графику — окно открывается с ее номером; ручная смена и пустой день — с первой смены.
++  assert.equal(wsCycleInitialDay(row, "2026-12-01"), 1);
++  const withShift = { ...row, days: [{ work_date: "2026-12-03", kind: "shift", source: "pattern", shift_no: 4 }] };
++  assert.equal(wsCycleInitialDay(withShift, "2026-12-03"), 4);
++  const manual = { ...row, days: [{ work_date: "2026-12-03", kind: "shift", source: "manual", shift_no: null }] };
++  assert.equal(wsCycleInitialDay(manual, "2026-12-03"), 1);
++  assert.equal(wsCycleInitialDay(row, "2026-12-20"), 1);
++});
++
++test("баннер «Установить смену»: нажать на день в строке сотрудника, поля даты прошлого месяца нет", () => {
+   const admin = loadSchedule("admin");
+   const { year, month } = currentMonth();
+-  Object.assign(admin.wsState, { grid: sampleGrid({ year, month }), year, month, mode: "edit", selectedUserId: 1, firstShiftUserId: 1 });
++  Object.assign(admin.wsState, { grid: sampleGrid({ year, month }), year, month, mode: "edit", selectedUserId: 1, cycleUserId: 1 });
+   const html = admin.renderWorkScheduleContent();
+   const banner = html.match(/<div class="ws__banner"[\s\S]*?<\/div>/)?.[0] ?? "";
+-  const range = admin.wsFirstShiftRange(year, month);
+-  assert.match(banner, /Нажмите на день, с которого начинается график: <b>Анна<\/b>/);
+-  assert.match(banner, /<form class="ws__banner-date" data-ws-first-shift-form novalidate>/);
+-  assert.match(banner, /Цикл начался в прошлом месяце\? Дата первой смены/);
+-  assert.match(banner, new RegExp(`<input type="date" name="first_shift" min="${range.min}" max="${range.max}" />`));
+-  assert.match(banner, /<button class="primary-button" type="submit">Начать с этой даты<\/button>/);
+-  assert.match(banner, /data-ws-first-shift-cancel/);
+-  assert.match(stylesSource, /\.ws__banner-date input \{/);
+-  assert.match(scheduleSource, /root\.querySelector\("\[data-ws-first-shift-form\]"\)\?\.addEventListener\("submit"/);
+-});
+-
+-test("дата прошлого месяца из баннера уходит запросом первой смены, затем таблица перечитывается", async () => {
++  assert.match(banner, /Нажмите на любой день в строке <b>Анна<\/b> и выберите, какая это смена по графику 4\/4: график пойдет от этого дня\./);
++  assert.match(banner, /data-ws-cycle-cancel/);
++  assert.doesNotMatch(html, /name="first_shift"/, "поля даты прошлого месяца больше нет");
++  assert.match(html, /data-ws-cycle-start="1"[^>]*>Установить смену<\/button>/);
++  assert.doesNotMatch(html, /Назначить первую смену/);
++  assert.match(scheduleSource, /root\.querySelectorAll\("\[data-ws-cycle-start\]"\)/);
++  assert.match(scheduleSource, /root\.querySelector\("\[data-ws-cycle-cancel\]"\)/);
++});
++
++test("клик по дню в режиме «Установить смену» открывает окно; клик в чужой строке называет, чья строка", async () => {
++  const schedule = loadScheduleWithApi();
++  const { year, month } = pickCycle(schedule);
++  await schedule.wsCellClick(2, schedule.wsDateKey(year, month, 3));
++  assert.deepEqual(schedule.toasts, ["Выберите день в строке: Анна."]);
++  assert.equal(schedule.modals.length, 0);
++
++  await schedule.wsCellClick(1, schedule.wsDateKey(year, month, 3));
++  assert.equal(schedule.modals.length, 1);
++  assert.equal(schedule.modals[0].title, "Установить смену — Анна");
++  assert.equal(schedule.modals[0].className, "modal--schedule-day modal--schedule-cycle");
++  assert.match(schedule.modals[0].html, /data-ws-cycle-form="1"/);
++  assert.equal(schedule.calls.length, 0, "без «Сохранить» запроса нет");
++});
++
++test("«Сохранить» шлет отмеченный день и его номер в цикле, окно закрывается, таблица перечитывается", async () => {
+   const schedule = loadScheduleWithApi();
+-  const { year, month } = pickFirstShift(schedule);
+-  const previous = schedule.wsShiftMonth(year, month, -1);
+-  const lastDay = new Date(Date.UTC(previous.year, previous.month, 0)).getUTCDate();
+-  const dateKey = schedule.wsDateKey(previous.year, previous.month, lastDay);
+-  schedule.wsSubmitFirstShiftDate({ querySelector: () => ({ value: dateKey, focus() {} }) });
+-  await settle();
++  const { year, month } = pickCycle(schedule);
++  const dateKey = schedule.wsDateKey(year, month, 2);
++  let closed = 0;
++  const error = await schedule.wsSubmitCycleDay(1, dateKey, 3, () => {
++    closed += 1;
++  });
++  assert.equal(error, "");
+   assert.deepEqual(schedule.calls[0], {
+     path: "/work-schedule/1/first-shift?center_id=1",
+     method: "POST",
+-    body: { work_date: dateKey },
++    body: { work_date: dateKey, cycle_day: 3 },
+   });
+   assert.match(schedule.calls[1].path, new RegExp(`^/work-schedule/month\\?year=${year}&month=${month}&center_id=1$`));
+-  assert.match(schedule.confirms[0], /Прошлый месяц не меняется/);
+-  assert.deepEqual(schedule.toasts, [`График Анна начат с ${schedule.wsFormatDateLabel(dateKey)}.`]);
+-  assert.equal(schedule.wsState.firstShiftUserId, null);
+-});
+-
+-test("дата первой смены вне диапазона и отмена подтверждения запроса не шлют", async () => {
+-  const early = loadScheduleWithApi();
+-  pickFirstShift(early);
+-  let focused = false;
+-  early.wsSubmitFirstShiftDate({ querySelector: () => ({ value: "2000-01-01", focus: () => { focused = true; } }) });
+-  await settle();
+-  assert.equal(early.calls.length, 0);
+-  assert.match(early.toasts[0], /^Первую смену можно поставить с 1 /);
+-  assert.equal(focused, true, "курсор возвращается в поле даты");
+-  assert.equal(early.wsState.firstShiftUserId, 1, "выбор первой смены не сброшен");
+-
+-  const cancelled = loadScheduleWithApi({ confirm: () => false });
+-  const { year, month } = pickFirstShift(cancelled);
+-  await cancelled.wsApplyFirstShift(1, cancelled.wsDateKey(year, month, 1));
+-  assert.equal(cancelled.calls.length, 0);
+-  assert.equal(cancelled.wsState.firstShiftUserId, 1);
+-});
+-
+-test("клик по дню чужой строки при выборе первой смены называет того, кому ее ставят", async () => {
++  assert.equal(closed, 1);
++  assert.deepEqual(schedule.toasts, [`Анна: ${schedule.wsFormatDateLabel(dateKey)} — 3-я смена. График 4/4 пересчитан с этого дня.`]);
++  assert.equal(schedule.wsState.cycleUserId, null, "баннер закрыт");
++});
++
++test("день вне цикла не отправляется; при ошибке сервера окно и баннер остаются", async () => {
+   const schedule = loadScheduleWithApi();
+-  const { year, month } = pickFirstShift(schedule);
+-  await schedule.wsCellClick(2, schedule.wsDateKey(year, month, 3));
+-  assert.deepEqual(schedule.toasts, ["Выберите день в строке: Анна."]);
++  const { year, month } = pickCycle(schedule);
++  const dateKey = schedule.wsDateKey(year, month, 2);
++  assert.match(await schedule.wsSubmitCycleDay(1, dateKey, 9), /Выберите, какая это смена или выходной/);
+   assert.equal(schedule.calls.length, 0);
+-  assert.equal(schedule.confirms.length, 0);
+ 
+-  await schedule.wsCellClick(1, schedule.wsDateKey(year, month, 3));
+-  assert.match(schedule.confirms[0], /Авто-смены с этого дня пересчитаются заново/);
+-  assert.equal(schedule.calls[0].path, "/work-schedule/1/first-shift?center_id=1");
+-  assert.deepEqual(schedule.calls[0].body, { work_date: schedule.wsDateKey(year, month, 3) });
++  const failing = loadScheduleWithApi({ fail: (path) => path.includes("/first-shift") });
++  pickCycle(failing);
++  let closed = 0;
++  const error = await failing.wsSubmitCycleDay(1, dateKey, 2, () => {
++    closed += 1;
++  });
++  assert.match(error, /^Не удалось сохранить график/);
++  assert.equal(closed, 0);
++  assert.equal(failing.wsState.cycleUserId, 1);
++  assert.equal(failing.calls.length, 1, "таблица не перечитывается");
++});
++
++test("следующий месяц правится заранее: «Установить смену» на 1-е число уходит днем того месяца", async () => {
++  const schedule = loadScheduleWithApi();
++  const target = nextMonth();
++  pickCycle(schedule, target);
++  const dateKey = schedule.wsDateKey(target.year, target.month, 1);
++  await schedule.wsCellClick(1, dateKey);
++  assert.equal(schedule.modals.length, 1, "окно открывается и в следующем месяце");
++  assert.equal(await schedule.wsSubmitCycleDay(1, dateKey, 5), "");
++  assert.deepEqual(schedule.calls[0].body, { work_date: dateKey, cycle_day: 5 });
++  assert.match(schedule.calls[1].path, new RegExp(`year=${target.year}&month=${target.month}&`));
++});
++
++test("месяцы: в будущем правка остается, в прошлом выключается; «Редактировать» из прошлого ведет в текущий", () => {
++  const schedule = loadScheduleWithApi();
++  pickCycle(schedule);
++  const next = nextMonth();
++  schedule.wsSetMonth(next.year, next.month);
++  assert.equal(schedule.wsState.mode, "edit");
++  assert.equal(schedule.wsState.cycleUserId, null, "баннер сбрасывается при смене месяца");
++
++  const past = previousMonth();
++  schedule.wsSetMonth(past.year, past.month);
++  assert.equal(schedule.wsState.mode, "view");
++  schedule.wsToggleEdit();
++  assert.equal(schedule.wsState.mode, "edit");
++  assert.deepEqual({ year: schedule.wsState.year, month: schedule.wsState.month }, currentMonth());
++
++  schedule.wsSetMonth(next.year, next.month);
++  schedule.wsToggleEdit();
++  schedule.wsToggleEdit();
++  assert.equal(schedule.wsState.mode, "edit", "в будущем месяце «Редактировать» остается в нем");
++  assert.deepEqual({ year: schedule.wsState.year, month: schedule.wsState.month }, next);
++});
++
++test("выбор другого сотрудника закрывает баннер «Установить смену»", () => {
++  const schedule = loadScheduleWithApi();
++  pickCycle(schedule);
++  schedule.wsSelectUser(2);
++  assert.equal(schedule.wsState.selectedUserId, 2);
++  assert.equal(schedule.wsState.cycleUserId, null);
+ });
+ 
+ test("график видят админ и сотрудник; председатель и без роли — нет", () => {
+@@ -690,7 +863,9 @@ test("таблица: админ в режиме «Редактировать»
+   const html = renderWorkScheduleContent();
+   assert.match(html, /data-ws-cell/);
+   assert.match(html, /data-ws-name="1"/);
+-  assert.match(html, /Создать график/);
++  // «Создать график» называет месяц, который заполнит, — открытый.
++  const monthName = ["январь", "февраль", "март", "апрель", "май", "июнь", "июль", "август", "сентябрь", "октябрь", "ноябрь", "декабрь"][month - 1];
++  assert.match(html, new RegExp(`data-ws-create title="[^"]*">Создать график на ${monthName}</button>`));
+   assert.match(html, /Сформировать месяц/);
+   assert.match(html, /Закрыть редактирование/);
+ });
+@@ -793,6 +968,10 @@ test("styles.css: стили таблицы, окна дня и статисти
+   assert.match(stylesSource, /#actionModal\.modal--schedule-day \.modal__card \{/);
+   assert.match(stylesSource, /\.ws__tab\.is-active \{/);
+   assert.match(stylesSource, /\.ws__cell\.is-conflict \{/);
++  assert.match(stylesSource, /#actionModal\.modal--schedule-cycle \.modal__card \{/);
++  assert.match(stylesSource, /\.ws-cycle__calendar \{/);
++  assert.match(stylesSource, /\.ws-cycle__option input:checked \+ span \{/);
++  assert.doesNotMatch(stylesSource, /\.ws__banner-date/, "стили поля даты прошлого месяца убраны вместе с полем");
+ });
+ 
+ test("API графика: пути совпадают с маршрутами backend", () => {
+-- 
+2.43.0
+
