@@ -1,0 +1,2818 @@
+From 1579a098d10641b6d02b74ccf90783cf1107341a Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 5 Dec 2026 09:16:56 +0000
+Subject: [PATCH] =?UTF-8?q?=D0=A3=D0=B4=D0=B0=D0=BB=D0=B5=D0=BD=D0=B8?=
+ =?UTF-8?q?=D0=B5=20=D0=BF=D0=B0=D1=87=D0=BA=D0=B8=20=D0=B1=D0=BB=D0=B0?=
+ =?UTF-8?q?=D0=BD=D0=BA=D0=BE=D0=B2;=20=D1=83=D1=87=D0=B5=D1=82=D0=BD?=
+ =?UTF-8?q?=D1=8B=D0=B5=20=D0=B7=D0=B0=D0=BF=D0=B8=D1=81=D0=B8=20=E2=80=94?=
+ =?UTF-8?q?=20=D1=82=D0=BE=D0=BB=D1=8C=D0=BA=D0=BE=20=C2=AB=D0=A1=D0=BE?=
+ =?UTF-8?q?=D1=82=D1=80=D1=83=D0=B4=D0=BD=D0=B8=D0=BA=C2=BB=20=D0=B8=20?=
+ =?UTF-8?q?=C2=AB=D0=90=D0=B4=D0=BC=D0=B8=D0=BD=C2=BB?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+- Пачку можно удалить на вкладке «Пачки» (кнопка «Удалить пачку» с
+  подтверждением): её свободные номера возвращаются в «Без пачки», из них
+  можно сделать новую пачку. Выданные и испорченные номера, история
+  выдачи и документы не меняются. Номер удалённой пачки новой пачке не
+  достаётся: после «Пачки 2» новая будет «Пачка 3», окно разбивки
+  подписывает её так же (next_part_no в списке партий).
+- Номера удалённой пачки сохраняют ссылку на неё (blank_batch_parts.
+  deleted_at, миграция 20261205_0034), поэтому автоподбор «Без пачки»
+  идёт по её собственному порядку. Окно печати, открытое до удаления,
+  номер из удалённой пачки не получит: сервер отвечает 409, окно
+  перечитывает пачки и просит выбрать пачку или «Без пачки» заново.
+- Исправлен автоподбор «Без пачки»: выданный номер из пачки (6 из 6–8)
+  прятал свободные номера без пачки ниже него (1 и 5) — сравнение
+  batch_part_id с NULL давало в SQL не «ложь», а NULL.
+- Роли «Председатель» у учетных записей больше нет: остаются «Сотрудник»
+  и «Админ». Встроенная учетка chairman (пароль по умолчанию) отключена
+  и переведена в «Сотрудника» (миграция 20261205_0035), seed её больше не
+  заводит; вход по chairman/chairman123 без сервера убран. Шаблоны, XML и
+  «Выйти у всех» — у админа. Председатель комиссии как врач в осмотре,
+  его карточки и справки не меняются.
+- Кнопка «Печать дубликата» в окне печати остаётся: тест следит, чтобы
+  её не убрали.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01M4xgPciKLUUg6qJTmMfjDm
+---
+ AGENTS.md                                     |   4 +-
+ backend/app/api/v1/routes/auth.py             |   7 +-
+ backend/app/api/v1/routes/blanks.py           |  58 ++-
+ backend/app/api/v1/routes/documents.py        |   4 +-
+ backend/app/api/v1/routes/staff.py            |   9 +-
+ backend/app/api/v1/routes/xml_exports.py      |   6 +-
+ backend/app/models/blank_form.py              |   7 +-
+ backend/app/schemas/blank_form.py             |   9 +
+ backend/app/services/blank_forms.py           | 178 ++++++-
+ backend/app/services/seed.py                  |  27 +-
+ backend/app/services/work_schedule.py         |   4 +-
+ ...05_0034_add_blank_batch_part_deleted_at.py |  53 ++
+ ...61205_0035_remove_chairman_account_role.py | 103 ++++
+ backend/tests/test_admin_only_access.py       |  41 +-
+ backend/tests/test_auth_logout_all.py         |  29 +-
+ backend/tests/test_blank_pack_delete.py       | 478 ++++++++++++++++++
+ backend/tests/test_blank_parts_by_numbers.py  |  12 +
+ .../test_chairman_account_role_removed.py     | 207 ++++++++
+ backend/tests/test_employee_role_merge.py     |  12 +-
+ backend/tests/test_staff_center_scope.py      |  21 +-
+ backend/tests/test_work_schedule.py           |   8 +-
+ frontend/public/demo/app.js                   | 127 ++---
+ frontend/public/demo/blanks-page.js           |  74 ++-
+ frontend/public/demo/index.html               |   6 +-
+ frontend/public/demo/styles.css               |   6 +
+ frontend/tests/admin-only-workspaces.test.mjs |  24 +-
+ frontend/tests/blank-pack-delete.test.mjs     | 372 ++++++++++++++
+ .../tests/chairman-lmk-manual-number.test.mjs |   1 +
+ .../print-window-manual-blank-number.test.mjs |  10 +
+ frontend/tests/staff-center-pinning.test.mjs  |   4 -
+ 30 files changed, 1689 insertions(+), 212 deletions(-)
+ create mode 100644 backend/migrations/versions/20261205_0034_add_blank_batch_part_deleted_at.py
+ create mode 100644 backend/migrations/versions/20261205_0035_remove_chairman_account_role.py
+ create mode 100644 backend/tests/test_blank_pack_delete.py
+ create mode 100644 backend/tests/test_chairman_account_role_removed.py
+ create mode 100644 frontend/tests/blank-pack-delete.test.mjs
+
+diff --git a/AGENTS.md b/AGENTS.md
+index c2a1af2..81dddeb 100644
+--- a/AGENTS.md
++++ b/AGENTS.md
+@@ -133,7 +133,7 @@ Findings come back as `- [Pn] <title> — <absolute path>:<lines>`, P0 highest.
+ - `app/services/` — business logic; route handlers call services, not ORM directly
+ - `app/api/v1/routes/` — one module per resource, all mounted in `app/api/router.py` under `/api/v1`
+ 
+-**Auth**: Passwords are hashed with argon2id (`app/core/security.py`). Legacy unsalted SHA-256 hashes still verify and are rewritten to argon2id on the next successful login (`needs_rehash`); there is no separate migration. No JWT: the token is `demo-token-<user_id>.<session_epoch>`, stored in localStorage on the frontend, and has no time expiry (sessions end only through "Выйти у всех"). Auth routes are in `app/api/v1/routes/auth.py`.
++**Auth**: Passwords are hashed with argon2id (`app/core/security.py`). Legacy unsalted SHA-256 hashes still verify and are rewritten to argon2id on the next successful login (`needs_rehash`); there is no separate migration. No JWT: the token is `demo-token-<user_id>.<session_epoch>`, stored in localStorage on the frontend, and has no time expiry (sessions end only through "Выйти у всех"). Auth routes are in `app/api/v1/routes/auth.py`. Account roles are only `employee` («Сотрудник», doctor and operator in one role) and `admin`; migration `20261205_0035` disabled the built-in `chairman` account and removed its role. «Председатель» elsewhere in the code is the commission doctor specialty (`doctor_role_id == "chairman"`), not an account role.
+ 
+ **Key env vars** (see `.env.example`):
+ - `DATABASE_URL` — full SQLAlchemy URL
+@@ -151,7 +151,7 @@ The core business feature. Entry point: `app/services/document_generator.py::gen
+ 
+ **Document context** is built in `app/services/document_context.py::build_document_context()`. It returns a `dict[str, str]` with 100+ named tokens covering client demographics, address parts, encounter details, doctor exam results, and driver license categories.
+ 
+-**Blank forms** (`app/services/blank_forms.py`): numbered medical certificate blanks issued from center-specific ranges. Once issued for a document, the same blank is reused if the document is regenerated.
++**Blank forms** (`app/services/blank_forms.py`): numbered medical certificate blanks issued from center-specific ranges. Once issued for a document, the same blank is reused if the document is regenerated. A batch can be split into packs (`blank_batch_parts`), one per operator; numbers outside every pack are taken as «Без пачки». Deleting a pack only sets `deleted_at`: its numbers become «Без пачки» but keep `batch_part_id`, so auto-pick (`_skip_used_numbers`) still follows each pack's own order, and a deleted pack's `part_no` is never reused (`next_part_numbers`). A print window that still names a deleted pack gets 409 and reloads its pack list.
+ 
+ **Generated files** are recorded in `generated_documents` table and stored on disk. Contract templates go into `storage/generated/contracts/`.
+ 
+diff --git a/backend/app/api/v1/routes/auth.py b/backend/app/api/v1/routes/auth.py
+index 4e43a05..6db2bcf 100644
+--- a/backend/app/api/v1/routes/auth.py
++++ b/backend/app/api/v1/routes/auth.py
+@@ -21,7 +21,7 @@ from app.services.audit import write_audit_log
+ router = APIRouter()
+ 
+ TOKEN_PREFIX = "demo-token-"
+-SESSION_MANAGER_ROLE_CODES = ("chairman", "admin")
++SESSION_MANAGER_ROLE_CODES = ("admin",)
+ SESSION_ENDED_DETAIL = "Сеанс завершен, войдите заново"
+ 
+ 
+@@ -59,13 +59,12 @@ def require_session_manager(current_user: User = Depends(get_current_user)) -> U
+     if current_user.role.code not in SESSION_MANAGER_ROLE_CODES:
+         raise HTTPException(
+             status_code=status.HTTP_403_FORBIDDEN,
+-            detail="Завершать сеансы может только председатель или админ",
++            detail="Завершать сеансы может только админ",
+         )
+     return current_user
+ 
+ 
+-# Учетные записи сотрудников и отчеты — только у админа. Председатель ими не
+-# пользуется: он работает с осмотрами и бланками. Касса открыта и сотруднику, см.
++# Учетные записи сотрудников и отчеты — только у админа. Касса открыта и сотруднику, см.
+ # require_cash_access в payments.py.
+ def require_admin(current_user: User = Depends(get_current_user)) -> User:
+     if current_user.role.code != "admin":
+diff --git a/backend/app/api/v1/routes/blanks.py b/backend/app/api/v1/routes/blanks.py
+index 822b09b..5df57cf 100644
+--- a/backend/app/api/v1/routes/blanks.py
++++ b/backend/app/api/v1/routes/blanks.py
+@@ -8,6 +8,7 @@ from app.models.center import Center
+ from app.models.user import User
+ from app.schemas.blank_form import (
+     BlankBatchCreate,
++    BlankBatchPartDeleteResult,
+     BlankBatchPartNameUpdate,
+     BlankBatchPartRead,
+     BlankBatchPartSplitRequest,
+@@ -29,6 +30,7 @@ from app.schemas.blank_form import (
+ from app.services.blank_forms import (
+     BlankClearRange,
+     BlankNotFreeError,
++    BlankPartGoneError,
+     BlankPartNameInvalidError,
+     BlankPartNotFoundError,
+     BlankPartsExistError,
+@@ -40,6 +42,7 @@ from app.services.blank_forms import (
+     clear_free_center_blanks,
+     create_auto_number_form,
+     create_batch,
++    delete_batch_part,
+     enrich_form_for_read,
+     get_batch_part,
+     get_form_by_printed_number,
+@@ -53,6 +56,7 @@ from app.services.blank_forms import (
+     list_forms_page,
+     list_unassigned_free_ranges,
+     manual_pick_form,
++    next_part_numbers,
+     preview_center_blanks_clear,
+     release_form,
+     rename_batch_part,
+@@ -115,6 +119,7 @@ def get_batches(
+     items = list_batches(db, blank_type=blank_type, center_id=center_id)
+     batch_ids = [batch.id for batch, _ in items]
+     parts_by_batch = list_batch_parts_with_counts(db, batch_ids)
++    next_part_no_by_batch = next_part_numbers(db, batch_ids)
+     unassigned_by_batch = list_unassigned_free_ranges(db, batch_ids)
+     result: list[BlankBatchRead] = []
+     for batch, counts in items:
+@@ -125,6 +130,7 @@ def get_batches(
+         payload.cancelled_count = counts.get("cancelled", 0)
+         payload.is_paper_certificate = is_paper_certificate_series(batch.series, batch.comment)
+         payload.parts = [BlankBatchPartRead(**part) for part in parts_by_batch.get(batch.id, [])]
++        payload.next_part_no = next_part_no_by_batch.get(batch.id, 1)
+         payload.unassigned_ranges = [
+             BlankUnassignedRangeRead(**item) for item in unassigned_by_batch.get(batch.id, [])
+         ]
+@@ -237,6 +243,35 @@ def rename_batch_part_endpoint(
+     return next(BlankBatchPartRead(**item) for item in parts if item["id"] == part_id)
+ 
+ 
++@router.delete("/batches/{batch_id}/parts/{part_id}", response_model=BlankBatchPartDeleteResult)
++def delete_batch_part_endpoint(
++    batch_id: int,
++    part_id: int,
++    db: Session = Depends(get_db),
++    current_user: User = Depends(get_current_user),
++) -> BlankBatchPartDeleteResult:
++    """Удаляет пачку: её номера возвращаются в «Без пачки», выданные и история не меняются.
++
++    Удалить пачку может тот, кто её создаёт: сотрудник своего медцентра и админ.
++    """
++
++    try:
++        part, batch = get_batch_part(db, part_id)
++    except BlankPartNotFoundError as exc:
++        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
++    if part.batch_id != batch_id:
++        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Пачка не найдена. Обновите страницу")
++    _check_center_access(current_user, batch.center_id)
++    try:
++        result = delete_batch_part(db, part_id=part_id, user_id=current_user.id)
++    except BlankPartNotFoundError as exc:
++        db.rollback()
++        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
++
++    db.commit()
++    return BlankBatchPartDeleteResult(**result)
++
++
+ @router.get("/forms", response_model=list[BlankFormRead])
+ def get_forms(
+     blank_type: str | None = Query(default=None),
+@@ -334,15 +369,18 @@ def get_next_form(
+         db.refresh(form)
+         return BlankFormRead.model_validate(enrich_form_for_read(db, form))
+ 
+-    form = get_next_free_form(
+-        db,
+-        blank_type=blank_type,
+-        center_id=center_id,
+-        series=series,
+-        strict_only=strict_only,
+-        batch_part_id=batch_part_id,
+-        outside_parts=outside_parts,
+-    )
++    try:
++        form = get_next_free_form(
++            db,
++            blank_type=blank_type,
++            center_id=center_id,
++            series=series,
++            strict_only=strict_only,
++            batch_part_id=batch_part_id,
++            outside_parts=outside_parts,
++        )
++    except BlankPartGoneError as exc:
++        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+     if form is None:
+         if outside_parts:
+             detail = "Свободных номеров без пачки не осталось. Выберите свою пачку"
+@@ -382,6 +420,8 @@ def get_exact_form(
+         )
+     except BlankRangeInvalidError as exc:
+         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
++    except BlankPartGoneError as exc:
++        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+     if form is None:
+         raise HTTPException(
+             status_code=status.HTTP_404_NOT_FOUND,
+diff --git a/backend/app/api/v1/routes/documents.py b/backend/app/api/v1/routes/documents.py
+index 9ec9649..ec3cb69 100644
+--- a/backend/app/api/v1/routes/documents.py
++++ b/backend/app/api/v1/routes/documents.py
+@@ -54,7 +54,7 @@ router = APIRouter()
+ # Ссылки печати открываются по одноразовому токену из самой ссылки, входа не требуют.
+ public_router = APIRouter()
+ 
+-_TEMPLATE_FILE_ACCESS_ROLES = {"admin", "chairman"}
++_TEMPLATE_FILE_ACCESS_ROLES = {"admin"}
+ 
+ _DOCUMENT_MEDIA_TYPES = {
+     ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+@@ -124,7 +124,7 @@ def require_template_file_access(current_user: User = Depends(get_current_user))
+     if _role_code(current_user) not in _TEMPLATE_FILE_ACCESS_ROLES:
+         raise HTTPException(
+             status_code=status.HTTP_403_FORBIDDEN,
+-            detail="Доступ к файлам шаблонов разрешен только администратору или председателю.",
++            detail="Доступ к файлам шаблонов разрешен только администратору.",
+         )
+     return current_user
+ 
+diff --git a/backend/app/api/v1/routes/staff.py b/backend/app/api/v1/routes/staff.py
+index b3443c3..6a4c1d8 100644
+--- a/backend/app/api/v1/routes/staff.py
++++ b/backend/app/api/v1/routes/staff.py
+@@ -27,8 +27,9 @@ from app.services.work_schedule import AUDIT_ENTITY, audit_schedule_change, rate
+ 
+ router = APIRouter()
+ 
+-# Врач и оператор — одна роль «Сотрудник» (employee); председатель встроенный, его не назначают.
+-STAFF_ROLE_CODES = ("chairman", "employee", "admin")
++# Учетные записи бывают двух ролей: «Сотрудник» (врач и оператор в одной роли) и «Админ».
++# Встроенную учетку председателя убрала миграция 20261205_0035.
++STAFF_ROLE_CODES = ("employee", "admin")
+ ASSIGNABLE_ROLE_CODES = ("employee", "admin")
+ 
+ 
+@@ -327,8 +328,8 @@ def delete_staff_user(
+     ).unique().scalar_one_or_none()
+     if user is None or user.role.code not in STAFF_ROLE_CODES:
+         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Сотрудник не найден")
+-    if user.id == current_user.id or user.role.code == "chairman":
+-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Нельзя удалить председателя или свою учетную запись")
++    if user.id == current_user.id:
++        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Нельзя удалить свою учетную запись")
+ 
+     # Учетка с графиками или ставкой уйдет вместе с ними: запоминаем, что пропадает, и пишем в журнал
+     # только если удаление прошло. При отключении (записи в программе) графики остаются на месте.
+diff --git a/backend/app/api/v1/routes/xml_exports.py b/backend/app/api/v1/routes/xml_exports.py
+index d739dd5..329e11e 100644
+--- a/backend/app/api/v1/routes/xml_exports.py
++++ b/backend/app/api/v1/routes/xml_exports.py
+@@ -22,7 +22,7 @@ from app.services.xml_exports import (
+     list_xml_export_days,
+ )
+ 
+-XML_EXPORT_ROLE_CODES = ("admin", "chairman")
++XML_EXPORT_ROLE_CODES = ("admin",)
+ 
+ 
+ def require_xml_export_access(current_user: User = Depends(get_current_user)) -> User:
+@@ -30,12 +30,12 @@ def require_xml_export_access(current_user: User = Depends(get_current_user)) ->
+     if role_code not in XML_EXPORT_ROLE_CODES:
+         raise HTTPException(
+             status_code=status.HTTP_403_FORBIDDEN,
+-            detail="XML-выгрузки доступны только председателю или админу",
++            detail="XML-выгрузки доступны только админу",
+         )
+     return current_user
+ 
+ 
+-# Раздел «XML» открывают председатель и админ; сотруднику он не нужен. Проверка
++# Раздел «XML» открывает админ; сотруднику он не нужен. Проверка
+ # висит на всём роутере, чтобы новый маршрут выгрузок не остался открытым.
+ router = APIRouter(dependencies=[Depends(require_xml_export_access)])
+ 
+diff --git a/backend/app/models/blank_form.py b/backend/app/models/blank_form.py
+index 42db99a..5e77abc 100644
+--- a/backend/app/models/blank_form.py
++++ b/backend/app/models/blank_form.py
+@@ -119,7 +119,8 @@ class BlankForm(TimestampMixin, Base):
+     cancelled_by_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+     cancelled_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+ 
+-    # Пачка партии, которую оператор взял себе; NULL — партия не разбита на пачки.
++    # Пачка партии, которую оператор взял себе; NULL — номер не входит ни в одну пачку.
++    # Номер удалённой пачки сохраняет ссылку на неё, но считается номером «Без пачки».
+     batch_part_id: Mapped[int | None] = mapped_column(
+         ForeignKey("blank_batch_parts.id"), nullable=True, index=True
+     )
+@@ -145,5 +146,9 @@ class BlankBatchPart(TimestampMixin, Base):
+     # Название, присвоенное пачке: чья она или где лежит («Иванова», «Кабинет 2»).
+     # По нему оператор находит свою пачку при печати. NULL — названия нет, пачка «Пачка N».
+     name: Mapped[str | None] = mapped_column(String(BLANK_BATCH_PART_NAME_MAX_LENGTH), nullable=True)
++    # Пачку удалили: её номера стали номерами «Без пачки». Номера по-прежнему ссылаются на
++    # удалённую пачку, чтобы автоподбор шёл по её собственному порядку (см. _skip_used_numbers),
++    # а номер удалённой пачки не достаётся новой: пачки партии нумеруются дальше.
++    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+ 
+     __table_args__ = (UniqueConstraint("batch_id", "part_no", name="uq_blank_batch_parts_batch_no"),)
+diff --git a/backend/app/schemas/blank_form.py b/backend/app/schemas/blank_form.py
+index 3edbbca..2e60262 100644
+--- a/backend/app/schemas/blank_form.py
++++ b/backend/app/schemas/blank_form.py
+@@ -71,6 +71,12 @@ class BlankBatchPartRead(BaseModel):
+     model_config = {"from_attributes": True}
+ 
+ 
++class BlankBatchPartDeleteResult(BlankBatchPartRead):
++    """Удалённая пачка: сколько её свободных номеров вернулось в «Без пачки»."""
++
++    batch_id: int
++
++
+ class BlankUnassignedRangeRead(BaseModel):
+     """Подряд идущие свободные номера партии, не вошедшие ни в одну пачку."""
+ 
+@@ -94,6 +100,9 @@ class BlankBatchRead(BlankBatchBase):
+ 
+     # Пачки партии; пустой список, если партию не разбивали.
+     parts: list[BlankBatchPartRead] = []
++    # Номер, который получит следующая пачка партии. Номера удалённых пачек
++    # новым не достаются, поэтому он может быть больше последней пачки в parts.
++    next_part_no: int = 1
+ 
+     # Свободные номера без пачки: у разбитой партии — не вошедшие в пачки,
+     # у неразбитой — все свободные. Из них можно сделать новые пачки.
+diff --git a/backend/app/services/blank_forms.py b/backend/app/services/blank_forms.py
+index f687d8e..caf4802 100644
+--- a/backend/app/services/blank_forms.py
++++ b/backend/app/services/blank_forms.py
+@@ -15,7 +15,7 @@ from __future__ import annotations
+ 
+ import re
+ from dataclasses import dataclass
+-from datetime import date, datetime
++from datetime import date, datetime, timezone
+ from typing import Iterable
+ 
+ from sqlalchemy import Integer, and_, case, cast, delete, func, not_, or_, select, update
+@@ -134,7 +134,11 @@ class BlankPartsExistError(BlankServiceError):
+ 
+ 
+ class BlankPartNotFoundError(BlankServiceError):
+-    """Пачки нет: её удалили вместе с партией или очисткой бланков."""
++    """Пачки нет: её удалили сами или вместе с партией, или очисткой бланков."""
++
++
++class BlankPartGoneError(BlankServiceError):
++    """Номер просят из пачки, которой уже нет: окно печати открыли до её удаления."""
+ 
+ 
+ class BlankPartNameInvalidError(BlankServiceError):
+@@ -413,6 +417,35 @@ def create_batch(
+     return batch
+ 
+ 
++def _lock_batch(db: Session, batch_id: int) -> BlankBatch | None:
++    """Партия под блокировкой строки: создание и удаление её пачек идут по одному."""
++
++    return db.execute(select(BlankBatch).where(BlankBatch.id == batch_id).with_for_update()).scalar_one_or_none()
++
++
++def _deleted_part_ids():
++    return select(BlankBatchPart.id).where(BlankBatchPart.deleted_at.is_not(None))
++
++
++def _without_active_part():
++    """Условие: номер не входит ни в одну действующую пачку.
++
++    Это номера «Без пачки»: в пачку их не брали или их пачку удалили.
++    """
++
++    return or_(BlankForm.batch_part_id.is_(None), BlankForm.batch_part_id.in_(_deleted_part_ids()))
++
++
++def _require_active_part(db: Session, part_id: int) -> None:
++    """Окно печати могли открыть до удаления пачки: из удалённой пачки номер не выдаём."""
++
++    part = db.get(BlankBatchPart, part_id)
++    if part is None or part.deleted_at is not None:
++        raise BlankPartGoneError(
++            "Этой пачки больше нет: её удалили. Выберите свою пачку или «Без пачки» заново"
++        )
++
++
+ def normalize_batch_part_name(value: str | None) -> str | None:
+     """Название пачки одной строкой без лишних пробелов; пустое значит «без названия»."""
+ 
+@@ -447,26 +480,28 @@ def split_batch_into_parts(
+     пересекаются. Размер пачки (pack_size) делит поровну всю партию, поэтому
+     подходит только партии, у которой ещё нет пачек.
+     ``names`` — названия пачек по порядку диапазонов; пустое название оставляет пачку без него.
++    Номера удалённых пачек — тоже номера без пачки: новая пачка забирает их наравне с
++    остальными, а номер удалённой пачки новой пачке не достаётся.
+     """
+ 
+     # Два оператора могут нажать кнопку одновременно. Блокировка партии
+     # сериализует проверку пересечений с её пачками и создание новых.
+-    batch = db.execute(
+-        select(BlankBatch).where(BlankBatch.id == batch_id).with_for_update()
+-    ).scalar_one_or_none()
++    batch = _lock_batch(db, batch_id)
+     if batch is None or batch.deleted_at is not None:
+         raise BlankServiceError("Партия не найдена")
+     if (pack_size is None) == (ranges is None):
+         raise BlankRangeInvalidError("Укажите диапазоны пачек или размер пачки")
+     if pack_size is not None and pack_size < 1:
+         raise BlankRangeInvalidError("Размер пачки должен быть больше нуля")
+-    existing_parts = list(
++    batch_parts = list(
+         db.execute(
+             select(BlankBatchPart)
+             .where(BlankBatchPart.batch_id == batch.id)
+             .order_by(BlankBatchPart.number_from.asc(), BlankBatchPart.id.asc())
+         ).scalars()
+     )
++    existing_parts = [part for part in batch_parts if part.deleted_at is None]
++    deleted_part_ids = [part.id for part in batch_parts if part.deleted_at is not None]
+ 
+     range_specs = list(ranges) if ranges is not None else []
+     if pack_size is not None:
+@@ -529,7 +564,14 @@ def split_batch_into_parts(
+         raise BlankPartNameInvalidError("Названий пачек должно быть столько же, сколько пачек")
+     part_names = [normalize_batch_part_name(name) for name in names] if names is not None else [None] * len(range_specs)
+ 
+-    next_part_no = max((existing.part_no for existing in existing_parts), default=0) + 1
++    # Номер удалённой пачки остаётся занятым: в истории и журнале «Пачка 3» — всегда одна пачка.
++    # Тот же номер окно разбивки берёт из next_part_numbers.
++    next_part_no = max((existing.part_no for existing in batch_parts), default=0) + 1
++    without_part = (
++        or_(BlankForm.batch_part_id.is_(None), BlankForm.batch_part_id.in_(deleted_part_ids))
++        if deleted_part_ids
++        else BlankForm.batch_part_id.is_(None)
++    )
+     parts: list[BlankBatchPart] = []
+     for (number_from, number_to), part_name in zip(range_specs, part_names):
+         part = BlankBatchPart(
+@@ -545,7 +587,7 @@ def split_batch_into_parts(
+             update(BlankForm)
+             .where(
+                 BlankForm.batch_id == batch.id,
+-                BlankForm.batch_part_id.is_(None),
++                without_part,
+                 BlankForm.number_value >= number_from,
+                 BlankForm.number_value <= number_to,
+             )
+@@ -573,15 +615,75 @@ def split_batch_into_parts(
+ 
+ 
+ def get_batch_part(db: Session, part_id: int) -> tuple[BlankBatchPart, BlankBatch]:
+-    """Пачка вместе с её партией; удалённой партии пачек тоже нет."""
++    """Действующая пачка вместе с её партией; удалённой пачки и пачек удалённой партии нет."""
+ 
+     part = db.get(BlankBatchPart, part_id)
+     batch = db.get(BlankBatch, part.batch_id) if part is not None else None
+-    if part is None or batch is None or batch.deleted_at is not None:
++    if part is None or part.deleted_at is not None or batch is None or batch.deleted_at is not None:
+         raise BlankPartNotFoundError("Пачка не найдена. Обновите страницу")
+     return part, batch
+ 
+ 
++def delete_batch_part(db: Session, *, part_id: int, user_id: int | None) -> dict[str, object]:
++    """Удаляет пачку: все её номера становятся номерами «Без пачки».
++
++    Свободные номера пачки оператор берёт пунктом «Без пачки» в окне печати, или из них
++    делают новую пачку. Выданные, испорченные и аннулированные номера и история выдачи не
++    меняются. Номера сохраняют ссылку на удалённую пачку: автоподбор «Без пачки» идёт по её
++    собственному порядку, поэтому её выданные номера не заставляют пропускать свободные
++    номера без пачки, а её свободные номера не пропускаются из-за чужих выданных.
++    """
++
++    part, batch = get_batch_part(db, part_id)
++    # Пачки партии создаются и удаляются по одной операции за раз (см. split_batch_into_parts).
++    # Пачку перечитываем уже под блокировкой: её могли удалить, пока мы ждали.
++    _lock_batch(db, batch.id)
++    part = db.execute(
++        select(BlankBatchPart).where(BlankBatchPart.id == part_id).execution_options(populate_existing=True)
++    ).scalar_one_or_none()
++    if part is None or part.deleted_at is not None:
++        raise BlankPartNotFoundError("Пачка не найдена. Обновите страницу")
++
++    by_status = {
++        status: int(count or 0)
++        for status, count in db.execute(
++            select(BlankForm.status, func.count(BlankForm.id))
++            .where(BlankForm.batch_part_id == part.id)
++            .group_by(BlankForm.status)
++        ).all()
++    }
++    part.deleted_at = datetime.now(timezone.utc)
++    db.flush()
++
++    result: dict[str, object] = {
++        "id": part.id,
++        "batch_id": batch.id,
++        "part_no": part.part_no,
++        "name": part.name,
++        "number_from": part.number_from,
++        "number_to": part.number_to,
++        "free_count": by_status.get(BLANK_STATUS_FREE, 0),
++        "issued_count": by_status.get(BLANK_STATUS_ISSUED, 0),
++    }
++    write_audit_log(
++        db,
++        entity_type="blank_batch_part",
++        entity_id=part.id,
++        action="delete",
++        user_id=user_id or 1,
++        center_id=batch.center_id,
++        payload_json={
++            "batch_id": batch.id,
++            "part_no": part.part_no,
++            "name": part.name,
++            "number_from": part.number_from,
++            "number_to": part.number_to,
++            "forms_by_status": by_status,
++        },
++    )
++    return result
++
++
+ def rename_batch_part(db: Session, *, part_id: int, name: str | None, user_id: int | None) -> BlankBatchPart:
+     """Присваивает пачке название, меняет его или убирает, если название пустое.
+ 
+@@ -608,8 +710,29 @@ def rename_batch_part(db: Session, *, part_id: int, name: str | None, user_id: i
+     return part
+ 
+ 
++def next_part_numbers(db: Session, batch_ids: Iterable[int]) -> dict[int, int]:
++    """Номер следующей пачки каждой разбитой партии, как его даст split_batch_into_parts.
++
++    Удалённые пачки учитываются: их номера новым пачкам не достаются. Партии,
++    которую не разбивали, здесь нет: её первая пачка — «Пачка 1».
++    """
++
++    ids = list(batch_ids)
++    if not ids:
++        return {}
++    rows = db.execute(
++        select(BlankBatchPart.batch_id, func.max(BlankBatchPart.part_no))
++        .where(BlankBatchPart.batch_id.in_(ids))
++        .group_by(BlankBatchPart.batch_id)
++    ).all()
++    return {batch_id: int(last_part_no or 0) + 1 for batch_id, last_part_no in rows}
++
++
+ def list_batch_parts_with_counts(db: Session, batch_ids: Iterable[int]) -> dict[int, list[dict[str, object]]]:
+-    """Пачки по партиям с остатками: сколько свободных и выданных бланков в каждой."""
++    """Действующие пачки по партиям с остатками: сколько свободных и выданных бланков в каждой.
++
++    Удалённых пачек здесь нет: их номера показываются как номера «Без пачки».
++    """
+ 
+     ids = list(batch_ids)
+     if not ids:
+@@ -617,7 +740,7 @@ def list_batch_parts_with_counts(db: Session, batch_ids: Iterable[int]) -> dict[
+     parts = list(
+         db.execute(
+             select(BlankBatchPart)
+-            .where(BlankBatchPart.batch_id.in_(ids))
++            .where(BlankBatchPart.batch_id.in_(ids), BlankBatchPart.deleted_at.is_(None))
+             .order_by(BlankBatchPart.batch_id.asc(), BlankBatchPart.part_no.asc())
+         ).scalars()
+     )
+@@ -653,8 +776,9 @@ def list_unassigned_free_ranges(db: Session, batch_ids: Iterable[int]) -> dict[i
+     """Свободные номера партий, не вошедшие ни в одну пачку, сжатые в диапазоны.
+ 
+     Из партии 1–10 с пачками 2–4 и 6–8 получится 1, 5 и 9–10. У партии без
+-    пачек это все её свободные номера. Подряд идущие номера — один диапазон:
+-    номер минус его порядковый номер в партии одинаков у всего диапазона.
++    пачек это все её свободные номера. Номера удалённой пачки тоже здесь.
++    Подряд идущие номера — один диапазон: номер минус его порядковый номер в
++    партии одинаков у всего диапазона.
+     """
+ 
+     ids = list(batch_ids)
+@@ -669,7 +793,7 @@ def list_unassigned_free_ranges(db: Session, batch_ids: Iterable[int]) -> dict[i
+         )
+         .where(
+             BlankForm.batch_id.in_(ids),
+-            BlankForm.batch_part_id.is_(None),
++            _without_active_part(),
+             BlankForm.status == BLANK_STATUS_FREE,
+         )
+         .subquery()
+@@ -963,7 +1087,8 @@ def _skip_used_numbers(
+     и виден в разделе «Бланки», но сам не предлагается. Считаем по партии, а не
+     по серии: партию с меньшими номерами, заведённую позже, пропускать нельзя.
+     В разбитой партии у каждой пачки свой порядок: выдача 501 из второй
+-    пачки не должна пропускать свободные 1–500 первой пачки.
++    пачки не должна пропускать свободные 1–500 первой пачки. Удалённая пачка
++    сохраняет свой порядок: её номера ссылаются на неё и после удаления.
+     Возвращает None, если ограничивать нечего.
+     """
+ 
+@@ -987,19 +1112,26 @@ def _skip_used_numbers(
+         if used_up_to is None:
+             continue
+         in_batch = BlankForm.batch_id.is_(None) if batch_id is None else BlankForm.batch_id == batch_id
+-        in_part = BlankForm.batch_part_id.is_(None) if part_id is None else BlankForm.batch_part_id == part_id
++        # У номера без пачки сравнение batch_part_id = N даёт в SQL не «ложь», а NULL, и NOT(...)
++        # отбрасывал такой номер: выдача 6 из пачки 6–8 прятала от «Без пачки» свободные 1 и 5.
++        in_part = (
++            BlankForm.batch_part_id.is_(None)
++            if part_id is None
++            else and_(BlankForm.batch_part_id.is_not(None), BlankForm.batch_part_id == part_id)
++        )
+         conditions.append(and_(in_batch, in_part, BlankForm.number_value <= used_up_to))
+     return not_(or_(*conditions)) if conditions else None
+ 
+ 
+ def _outside_parts():
+-    """Условие: номер заведённой партии, не вошедший ни в одну пачку.
++    """Условие: номер заведённой партии, не вошедший ни в одну действующую пачку.
+ 
+-    Такие номера оператор берёт, выбрав «Без пачки» вместо своей пачки.
+-    Остатки автонумерации сюда не входят: «Без пачки» — это заведённые бланки.
++    Такие номера оператор берёт, выбрав «Без пачки» вместо своей пачки; среди
++    них и номера удалённых пачек. Остатки автонумерации сюда не входят: «Без
++    пачки» — это заведённые бланки.
+     """
+ 
+-    return and_(BlankForm.batch_part_id.is_(None), _not_auto_numbered())
++    return and_(_without_active_part(), _not_auto_numbered())
+ 
+ 
+ def get_next_free_form(
+@@ -1024,6 +1156,7 @@ def get_next_free_form(
+     if strict_only:
+         query = query.where(_not_auto_numbered(), _not_certificate_series())
+     if batch_part_id is not None:
++        _require_active_part(db, batch_part_id)
+         query = query.where(BlankForm.batch_part_id == batch_part_id)
+     if outside_parts:
+         query = query.where(_outside_parts())
+@@ -1054,7 +1187,7 @@ def get_form_by_printed_number(
+ 
+     Для строгого бланка (ВУ) вписанный вручную номер должен быть из заведённой партии.
+     С выбранной пачкой номер ищется только в ней, с «Без пачки» — только среди
+-    номеров, не вошедших ни в одну пачку.
++    номеров, не вошедших ни в одну действующую пачку.
+     """
+ 
+     lookup_series = normalize_lookup_series(blank_type, series)
+@@ -1072,6 +1205,7 @@ def get_form_by_printed_number(
+     if strict_only:
+         query = query.where(_not_auto_numbered(), _not_certificate_series())
+     if batch_part_id is not None:
++        _require_active_part(db, batch_part_id)
+         query = query.where(BlankForm.batch_part_id == batch_part_id)
+     if outside_parts:
+         query = query.where(_outside_parts())
+diff --git a/backend/app/services/seed.py b/backend/app/services/seed.py
+index 30095d8..a0b7904 100644
+--- a/backend/app/services/seed.py
++++ b/backend/app/services/seed.py
+@@ -359,10 +359,11 @@ TEMPLATE_PHRASES = [
+ ]
+ 
+ 
+-# Врач и оператор работают под одной ролью «Сотрудник» с правами обеих: прежние роли
+-# doctor и operator (и еще более старую registrar) слила миграция 20261204_0033.
++# Учетные записи бывают двух ролей: «Сотрудник» и «Админ». Врач и оператор работают под
++# ролью «Сотрудник» с правами обеих: прежние роли doctor и operator (и еще более старую
++# registrar) слила миграция 20261204_0033. Встроенную учетку «Председатель» (chairman)
++# убрала миграция 20261205_0035: председатель комиссии — врач в осмотре, а не учетная запись.
+ STAFF_ROLES = [
+-    ("chairman", "Председатель", "Управляет доступом и создает учетные записи сотрудников"),
+     (
+         "employee",
+         "Сотрудник",
+@@ -396,24 +397,6 @@ def _ensure_user_roles_and_staff(db: Session, default_center_id: int | None = No
+             role.description = description
+         role_by_code[code] = role
+ 
+-    chairman = db.execute(select(User).where(User.login == "chairman")).scalar_one_or_none()
+-    if chairman is None:
+-        db.add(
+-            User(
+-                center_id=default_center_id,
+-                role_id=role_by_code["chairman"].id,
+-                login="chairman",
+-                password_hash=hash_password("chairman123"),
+-                full_name="Председатель комиссии",
+-                email="chairman@example.com",
+-                is_active=True,
+-            )
+-        )
+-    else:
+-        chairman.role_id = role_by_code["chairman"].id
+-        chairman.center_id = chairman.center_id or default_center_id
+-        chairman.is_active = True
+-
+     admin = db.execute(select(User).where(User.login == "admin")).scalar_one_or_none()
+     if admin is None:
+         db.add(
+@@ -454,7 +437,7 @@ def seed_reference_data(db: Session) -> None:
+ 
+     centers = _ensure_workspace_centers(db)
+ 
+-    # Остальные роли (председатель, сотрудник) заводит _ensure_user_roles_and_staff ниже.
++    # Роль «Сотрудник» заводит _ensure_user_roles_and_staff ниже.
+     admin_role = Role(code="admin", name="Администратор", description="Полный доступ")
+     db.add(admin_role)
+     db.flush()
+diff --git a/backend/app/services/work_schedule.py b/backend/app/services/work_schedule.py
+index 64febc2..7399c25 100644
+--- a/backend/app/services/work_schedule.py
++++ b/backend/app/services/work_schedule.py
+@@ -27,8 +27,8 @@ from app.models.staff_schedule_day import StaffScheduleDay
+ from app.models.user import Role, User
+ from app.services.audit import write_audit_log
+ 
+-# Порядок в таблице: сначала сотрудники, потом председатель. Админ медцентра не имеет, в таблицу не попадает.
+-SCHEDULE_ROLE_ORDER = ("employee", "chairman")
++# В таблице только сотрудники. Админ медцентра не имеет, в таблицу не попадает.
++SCHEDULE_ROLE_ORDER = ("employee",)
+ # Кто открывает график: админ видит и ставки, сотрудник — только свои медцентры и без денег.
+ VIEWER_ROLE_CODES = ("admin", "employee")
+ # Цвет медцентра. Известные коды закреплены за слотом, остальные берут цвет по номеру.
+diff --git a/backend/migrations/versions/20261205_0034_add_blank_batch_part_deleted_at.py b/backend/migrations/versions/20261205_0034_add_blank_batch_part_deleted_at.py
+new file mode 100644
+index 0000000..8826c7a
+--- /dev/null
++++ b/backend/migrations/versions/20261205_0034_add_blank_batch_part_deleted_at.py
+@@ -0,0 +1,53 @@
++"""Удаление пачки бланков: её номера возвращаются в «Без пачки».
++
++Revision ID: 20261205_0034
++Revises: 20261204_0033
++Create Date: 2026-12-05
++
++blank_batch_parts.deleted_at — когда пачку удалили. Удалённая пачка пропадает из вкладки
++«Пачки» и из списка «Пачка оператора», её номера становятся номерами «Без пачки». Ссылку на
++пачку номера сохраняют: автоподбор «Без пачки» идёт по собственному порядку удалённой пачки
++и не перескакивает через её свободные номера. У существующих пачек столбец пуст (NULL), и они
++работают как раньше.
++
++Откат отвязывает номера от удалённых пачек и стирает сами пачки: прежний код не знает об
++удалении, и иначе удалённая пачка вернулась бы в список рядом с новой пачкой из тех же номеров.
++Номера удалённых пачек остаются номерами «Без пачки».
++"""
++
++from collections.abc import Sequence
++
++import sqlalchemy as sa
++from alembic import op
++
++
++revision: str = "20261205_0034"
++down_revision: str | None = "20261204_0033"
++branch_labels: str | Sequence[str] | None = None
++depends_on: str | Sequence[str] | None = None
++
++
++parts_table = sa.table(
++    "blank_batch_parts",
++    sa.column("id", sa.Integer()),
++    sa.column("deleted_at", sa.DateTime(timezone=True)),
++)
++forms_table = sa.table("blank_forms", sa.column("batch_part_id", sa.Integer()))
++
++
++def upgrade() -> None:
++    # Первая миграция (Base.metadata.create_all) на пустой базе создаёт таблицу по текущим
++    # моделям уже со столбцом deleted_at, поэтому добавляем его только там, где его нет.
++    columns = {column["name"] for column in sa.inspect(op.get_bind()).get_columns("blank_batch_parts")}
++    if "deleted_at" not in columns:
++        op.add_column("blank_batch_parts", sa.Column("deleted_at", sa.DateTime(timezone=True), nullable=True))
++
++
++def downgrade() -> None:
++    bind = op.get_bind()
++    deleted_part_ids = sa.select(parts_table.c.id).where(parts_table.c.deleted_at.is_not(None))
++    bind.execute(
++        sa.update(forms_table).where(forms_table.c.batch_part_id.in_(deleted_part_ids)).values(batch_part_id=None)
++    )
++    bind.execute(sa.delete(parts_table).where(parts_table.c.deleted_at.is_not(None)))
++    op.drop_column("blank_batch_parts", "deleted_at")
+diff --git a/backend/migrations/versions/20261205_0035_remove_chairman_account_role.py b/backend/migrations/versions/20261205_0035_remove_chairman_account_role.py
+new file mode 100644
+index 0000000..57edb56
+--- /dev/null
++++ b/backend/migrations/versions/20261205_0035_remove_chairman_account_role.py
+@@ -0,0 +1,103 @@
++"""Учетные записи — только «Сотрудник» и «Админ»: роль «Председатель» убрана.
++
++Revision ID: 20261205_0035
++Revises: 20261205_0034
++Create Date: 2026-12-05
++
++Роль chairman («Председатель») была только у встроенной учетной записи chairman, которую seed
++заводил с паролем по умолчанию; назначить эту роль сотруднику было нельзя. Председатель
++комиссии — врач в осмотре (специальность chairman в doctor_roles), его миграция не трогает:
++карточки председателя, справки и подписи остаются как были.
++
++Учетные записи роли chairman переходят в роль «Сотрудник» отключенными: войти по ним больше
++нельзя, открытый сеанс закончится на следующем запросе. Стирать их нельзя: на них ссылаются
++журнал и документы. Сама роль удаляется.
++
++На пустой базе ролей еще нет: их заводит seed при запуске, и миграция ничего не меняет.
++
++Откат возвращает роль «Председатель» встроенной учетной записи chairman и включает ее, как
++делал прежний seed при каждом запуске.
++"""
++
++from collections.abc import Sequence
++
++import sqlalchemy as sa
++from alembic import op
++
++
++revision: str = "20261205_0035"
++down_revision: str | None = "20261205_0034"
++branch_labels: str | Sequence[str] | None = None
++depends_on: str | Sequence[str] | None = None
++
++
++EMPLOYEE_ROLE = (
++    "employee",
++    "Сотрудник",
++    "Регистрация и поток пациентов, осмотры и заключения, бланки и касса своих медцентров",
++)
++# Роль, какой ее заводил прежний seed: нужна только откату.
++CHAIRMAN_ROLE = ("chairman", "Председатель", "Управляет доступом и создает учетные записи сотрудников")
++CHAIRMAN_LOGIN = "chairman"
++
++roles_table = sa.table(
++    "roles",
++    sa.column("id", sa.Integer()),
++    sa.column("code", sa.String()),
++    sa.column("name", sa.String()),
++    sa.column("description", sa.String()),
++)
++users_table = sa.table(
++    "users",
++    sa.column("id", sa.Integer()),
++    sa.column("role_id", sa.Integer()),
++    sa.column("login", sa.String()),
++    sa.column("is_active", sa.Boolean()),
++)
++
++
++def _role_id(bind, code: str) -> int | None:
++    return bind.execute(sa.select(roles_table.c.id).where(roles_table.c.code == code)).scalar_one_or_none()
++
++
++def _ensure_role(bind, code: str, name: str, description: str) -> int:
++    role_id = _role_id(bind, code)
++    if role_id is None:
++        bind.execute(sa.insert(roles_table).values(code=code, name=name, description=description))
++        role_id = _role_id(bind, code)
++    return role_id
++
++
++def upgrade() -> None:
++    bind = op.get_bind()
++    chairman_id = _role_id(bind, CHAIRMAN_ROLE[0])
++    if chairman_id is None:
++        return
++
++    has_users = bind.execute(
++        sa.select(users_table.c.id).where(users_table.c.role_id == chairman_id).limit(1)
++    ).first()
++    if has_users is not None:
++        employee_id = _ensure_role(bind, *EMPLOYEE_ROLE)
++        bind.execute(
++            sa.update(users_table)
++            .where(users_table.c.role_id == chairman_id)
++            .values(role_id=employee_id, is_active=False)
++        )
++    bind.execute(sa.delete(roles_table).where(roles_table.c.id == chairman_id))
++
++
++def downgrade() -> None:
++    bind = op.get_bind()
++    has_chairman_login = bind.execute(
++        sa.select(users_table.c.id).where(users_table.c.login == CHAIRMAN_LOGIN)
++    ).first()
++    if has_chairman_login is None:
++        return
++
++    chairman_id = _ensure_role(bind, *CHAIRMAN_ROLE)
++    bind.execute(
++        sa.update(users_table)
++        .where(users_table.c.login == CHAIRMAN_LOGIN)
++        .values(role_id=chairman_id, is_active=True)
++    )
+diff --git a/backend/tests/test_admin_only_access.py b/backend/tests/test_admin_only_access.py
+index 26385cd..421fbf6 100644
+--- a/backend/tests/test_admin_only_access.py
++++ b/backend/tests/test_admin_only_access.py
+@@ -1,13 +1,13 @@
+ """Учетные записи сотрудников и отчеты доступны только админу, касса — админу и сотруднику.
+ 
+-Председатель заходит в программу постоянно, но ни добавлять пользователей, ни видеть
+-отчеты и кассу он не должен. Тесты проверяют и саму проверку роли, и то, что ею
+-закрыты все маршруты разделов: без этого новый маршрут остался бы открытым.
++Тесты проверяют и саму проверку роли, и то, что ею закрыты все маршруты разделов: без этого
++новый маршрут остался бы открытым.
+ 
+-XML-выгрузки открыты админу и председателю, сотруднику — нет.
++XML-выгрузки открыты только админу.
+ 
+-Врач и оператор теперь одна роль «Сотрудник» (employee) с правами обеих: роли doctor и operator
+-больше не назначаются.
++Учетные записи бывают двух ролей: «Сотрудник» (employee) — врач и оператор с правами обеих —
++и «Админ». Роли doctor и operator больше не назначаются, роли «Председатель» (chairman) больше
++нет: учетка с оставшейся в базе строкой этой роли ничего не открывает.
+ """
+ 
+ from pathlib import Path
+@@ -153,12 +153,12 @@ class AdminOnlyAccessTests(unittest.TestCase):
+                 payments_routes._cash_center_id(without_center, None)
+             self.assertEqual(raised.exception.status_code, 403)
+ 
+-    def test_xml_exports_are_closed_to_employee(self):
++    def test_xml_exports_are_admin_only(self):
+         with self.Session() as db:
+-            for login in ("admin", "chairman"):
+-                user = self._user(db, login)
+-                self.assertEqual(xml_exports_routes.require_xml_export_access(current_user=user).login, login)
+-            for login in ("employee",):
++            admin = self._user(db, "admin")
++            self.assertEqual(xml_exports_routes.require_xml_export_access(current_user=admin).login, "admin")
++            # Роли «Председатель» больше нет: оставшаяся в базе строка роли ничего не открывает.
++            for login in ("employee", "chairman"):
+                 with self.assertRaises(HTTPException) as raised:
+                     xml_exports_routes.require_xml_export_access(current_user=self._user(db, login))
+                 self.assertEqual(raised.exception.status_code, 403, login)
+@@ -169,10 +169,10 @@ class AdminOnlyAccessTests(unittest.TestCase):
+             self.assertIn(
+                 xml_exports_routes.require_xml_export_access,
+                 _dependency_calls(route.dependant),
+-                f"{sorted(route.methods)} {route.path} открыт не только председателю и админу",
++                f"{sorted(route.methods)} {route.path} открыт не только админу",
+             )
+ 
+-    def test_admin_creates_and_deletes_staff_but_not_chairman_or_self(self):
++    def test_admin_creates_and_deletes_staff_but_not_self(self):
+         with self.Session() as db:
+             center = Center(code="center-a", name="Центр")
+             db.add(center)
+@@ -187,10 +187,17 @@ class AdminOnlyAccessTests(unittest.TestCase):
+             staff_routes.delete_staff_user(user_id=created.id, current_user=admin, db=db)
+             self.assertIsNone(db.execute(select(User).where(User.login == "new")).scalar_one_or_none())
+ 
+-            for protected in (self._user(db, "chairman"), admin):
+-                with self.assertRaises(HTTPException) as raised:
+-                    staff_routes.delete_staff_user(user_id=protected.id, current_user=admin, db=db)
+-                self.assertEqual(raised.exception.status_code, 400)
++            with self.assertRaises(HTTPException) as raised:
++                staff_routes.delete_staff_user(user_id=admin.id, current_user=admin, db=db)
++            self.assertEqual(raised.exception.status_code, 400)
++            self.assertEqual(raised.exception.detail, "Нельзя удалить свою учетную запись")
++
++            # Учетная запись чужой роли — не сотрудник: ее нет ни в списке, ни среди удаляемых.
++            with self.assertRaises(HTTPException) as raised:
++                staff_routes.delete_staff_user(user_id=self._user(db, "chairman").id, current_user=admin, db=db)
++            self.assertEqual(raised.exception.status_code, 404)
++            listed = {user.login for user in staff_routes.list_staff(_=admin, db=db)}
++            self.assertEqual(listed, {"admin", "employee"})
+ 
+ 
+     def test_only_employee_and_admin_are_offered_and_listed_first_employee(self):
+diff --git a/backend/tests/test_auth_logout_all.py b/backend/tests/test_auth_logout_all.py
+index 023e1bd..80fbb1c 100644
+--- a/backend/tests/test_auth_logout_all.py
++++ b/backend/tests/test_auth_logout_all.py
+@@ -27,21 +27,18 @@ class LogoutAllSessionsTests(unittest.TestCase):
+         auth_routes.SessionLocal = self.Session
+ 
+         with self.Session() as db:
+-            roles = {
+-                code: Role(code=code, name=code)
+-                for code in ("chairman", "admin", "employee")
+-            }
++            roles = {code: Role(code=code, name=code) for code in ("admin", "employee")}
+             db.add_all(roles.values())
+             db.flush()
+             db.add_all(
+                 User(
+                     role_id=roles[code].id,
+-                    login=code,
+-                    password_hash=hash_password(f"{code}123"),
+-                    full_name=f"Сотрудник {code}",
++                    login=login,
++                    password_hash=hash_password(f"{login}123"),
++                    full_name=f"Сотрудник {login}",
+                     is_active=True,
+                 )
+-                for code in ("chairman", "admin", "employee")
++                for login, code in (("admin", "admin"), ("employee", "employee"), ("olga", "employee"))
+             )
+             db.commit()
+ 
+@@ -74,15 +71,15 @@ class LogoutAllSessionsTests(unittest.TestCase):
+ 
+     def test_logout_all_ends_every_session_including_the_caller(self):
+         employee_token = self._login("employee")
+-        chairman_token = self._login("chairman")
++        admin_token = self._login("admin")
+ 
+         with self.Session() as db:
+-            chairman = self._user(db, "chairman")
+-            result = auth_routes.logout_all_sessions(current_user=chairman, db=db)
++            admin = self._user(db, "admin")
++            result = auth_routes.logout_all_sessions(current_user=admin, db=db)
+             self.assertEqual(result.ended_sessions, 3)
+ 
+         with self.Session() as db:
+-            for token in (employee_token, chairman_token):
++            for token in (employee_token, admin_token):
+                 with self.assertRaises(HTTPException) as raised:
+                     auth_routes.get_current_user(authorization=f"Bearer {token}", db=db)
+                 self.assertEqual(raised.exception.status_code, 401)
+@@ -91,7 +88,7 @@ class LogoutAllSessionsTests(unittest.TestCase):
+     def test_logout_all_lets_everyone_log_in_again(self):
+         old_token = self._login("employee")
+         with self.Session() as db:
+-            auth_routes.logout_all_sessions(current_user=self._user(db, "chairman"), db=db)
++            auth_routes.logout_all_sessions(current_user=self._user(db, "admin"), db=db)
+ 
+         new_token = self._login("employee")
+         self.assertNotEqual(new_token, old_token)
+@@ -115,14 +112,14 @@ class LogoutAllSessionsTests(unittest.TestCase):
+             self.assertEqual(raised.exception.status_code, 401)
+             self.assertEqual(raised.exception.detail, auth_routes.SESSION_ENDED_DETAIL)
+ 
+-    def test_only_chairman_and_admin_may_end_all_sessions(self):
++    def test_only_admin_may_end_all_sessions(self):
+         with self.Session() as db:
+-            for login in ("chairman", "admin"):
+-                self.assertIsNotNone(auth_routes.require_session_manager(current_user=self._user(db, login)))
++            self.assertIsNotNone(auth_routes.require_session_manager(current_user=self._user(db, "admin")))
+ 
+             with self.assertRaises(HTTPException) as raised:
+                 auth_routes.require_session_manager(current_user=self._user(db, "employee"))
+             self.assertEqual(raised.exception.status_code, 403)
++            self.assertEqual(raised.exception.detail, "Завершать сеансы может только админ")
+ 
+ 
+ if __name__ == "__main__":
+diff --git a/backend/tests/test_blank_pack_delete.py b/backend/tests/test_blank_pack_delete.py
+new file mode 100644
+index 0000000..bcb4d0d
+--- /dev/null
++++ b/backend/tests/test_blank_pack_delete.py
+@@ -0,0 +1,478 @@
++"""Пачку бланков можно удалить: её номера возвращаются в «Без пачки».
++
++Удалённая пачка пропадает из вкладки «Пачки» и из списка «Пачка оператора». Её свободные
++номера оператор берёт пунктом «Без пачки» или делает из них новую пачку; выданные номера
++и история выдачи не меняются. Номера сохраняют ссылку на удалённую пачку, поэтому автоподбор
++«Без пачки» не перескакивает через свободные номера из-за выданных номеров другой пачки.
++Окно печати, открытое до удаления, номер из удалённой пачки не получит.
++"""
++
++from __future__ import annotations
++
++from datetime import datetime, timezone
++import importlib.util
++from pathlib import Path
++import sys
++from types import SimpleNamespace
++import unittest
++
++from alembic.migration import MigrationContext
++from alembic.operations import Operations
++from fastapi import HTTPException
++from sqlalchemy import create_engine, inspect, select, text
++from sqlalchemy.orm import sessionmaker
++
++
++sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
++
++import app.models  # noqa: E402,F401
++from app.api.v1.routes.blanks import (  # noqa: E402
++    delete_batch_part_endpoint,
++    get_batches,
++    get_exact_form,
++    get_next_form,
++    rename_batch_part_endpoint,
++)
++from app.db.base import Base  # noqa: E402
++from app.models.audit_log import AuditLog  # noqa: E402
++from app.models.blank_form import (  # noqa: E402
++    BLANK_STATUS_FREE,
++    BLANK_STATUS_ISSUED,
++    BLANK_STATUS_SPOILED,
++    BLANK_TYPE_DRIVER_MEDICAL_CERTIFICATE,
++    BlankBatchPart,
++    BlankForm,
++    BlankType,
++)
++from app.models.center import Center  # noqa: E402
++from app.schemas.blank_form import BlankBatchPartNameUpdate  # noqa: E402
++from app.services.blank_forms import (  # noqa: E402
++    BlankPartGoneError,
++    BlankPartNotFoundError,
++    BlankPartsExistError,
++    clear_free_center_blanks,
++    create_batch,
++    delete_batch_part,
++    get_form_by_printed_number,
++    get_next_free_form,
++    list_batch_parts_with_counts,
++    list_unassigned_free_ranges,
++    rename_batch_part,
++    split_batch_into_parts,
++)
++
++
++DRIVER = BLANK_TYPE_DRIVER_MEDICAL_CERTIFICATE
++MIGRATION_PATH = (
++    Path(__file__).resolve().parents[1] / "migrations" / "versions" / "20261205_0034_add_blank_batch_part_deleted_at.py"
++)
++ADMIN = SimpleNamespace(id=1, sees_all_centers=True, work_centers=[])
++
++
++class BlankPackDeleteTests(unittest.TestCase):
++    def setUp(self):
++        self.engine = create_engine("sqlite:///:memory:")
++        Base.metadata.create_all(self.engine)
++        self.db = sessionmaker(bind=self.engine)()
++        self.own = Center(code="center-a", name="Центр А")
++        self.foreign = Center(code="center-b", name="Центр Б")
++        self.db.add_all([self.own, self.foreign, BlankType(code=DRIVER, name="Водительская", is_active=True)])
++        self.db.flush()
++        self.batch = self._batch(self.own, "41", 1, 10)
++        self.db.commit()
++        self.operator = SimpleNamespace(id=2, sees_all_centers=False, work_centers=[self.own])
++
++    def tearDown(self):
++        self.db.close()
++        self.engine.dispose()
++
++    def _batch(self, center, series, number_from, number_to):
++        return create_batch(
++            self.db, blank_type=DRIVER, series=series, number_from_input=str(number_from),
++            number_to_input=str(number_to), received_at=None, comment=None, center_id=center.id, user_id=1,
++        )
++
++    def _split(self, ranges, names=None, batch=None):
++        parts = split_batch_into_parts(
++            self.db, batch_id=(batch or self.batch).id, ranges=ranges, names=names, user_id=1,
++        )
++        self.db.commit()
++        return parts
++
++    def _form(self, number, batch=None):
++        return self.db.execute(
++            select(BlankForm).where(BlankForm.batch_id == (batch or self.batch).id, BlankForm.number_value == number)
++        ).scalar_one()
++
++    def _set_status(self, numbers, status):
++        for number in numbers:
++            form = self._form(number)
++            form.status = status
++            if status == BLANK_STATUS_ISSUED:
++                form.issued_at = datetime.now(timezone.utc)
++        self.db.commit()
++
++    def _next_outside(self):
++        form = get_next_free_form(self.db, blank_type=DRIVER, center_id=self.own.id, series="41", outside_parts=True)
++        return form.number_value if form else None
++
++    def _take_outside(self):
++        number = self._next_outside()
++        self._set_status([number], BLANK_STATUS_ISSUED)
++        return number
++
++    def _active_parts(self, batch=None):
++        batch_id = (batch or self.batch).id
++        return list_batch_parts_with_counts(self.db, [batch_id]).get(batch_id, [])
++
++    def _unassigned(self, batch=None):
++        batch_id = (batch or self.batch).id
++        return [
++            (item["number_from"], item["number_to"], item["free_count"])
++            for item in list_unassigned_free_ranges(self.db, [batch_id]).get(batch_id, [])
++        ]
++
++    def test_deleted_pack_leaves_the_list_and_its_free_numbers_become_numbers_without_pack(self):
++        first, second, third = self._split([(1, 3), (4, 6), (7, 10)], names=[None, "Иванова", None])
++        self._set_status([4], BLANK_STATUS_ISSUED)
++        self._set_status([5], BLANK_STATUS_SPOILED)
++
++        result = delete_batch_part(self.db, part_id=second.id, user_id=7)
++        self.db.commit()
++
++        self.assertEqual(
++            (result["part_no"], result["name"], result["number_from"], result["number_to"]), (2, "Иванова", 4, 6)
++        )
++        self.assertEqual((result["free_count"], result["issued_count"]), (1, 1))
++        self.assertEqual([item["part_no"] for item in self._active_parts()], [1, 3])
++        self.assertEqual(self._unassigned(), [(6, 6, 1)])
++        # Выданный и испорченный номера остаются такими же, с прежней ссылкой на пачку.
++        self.assertEqual(
++            [(self._form(number).status, self._form(number).batch_part_id) for number in (4, 5, 6)],
++            [(BLANK_STATUS_ISSUED, second.id), (BLANK_STATUS_SPOILED, second.id), (BLANK_STATUS_FREE, second.id)],
++        )
++        self.assertIsNotNone(self.db.get(BlankBatchPart, second.id).deleted_at)
++        self.assertIsNone(self.db.get(BlankBatchPart, first.id).deleted_at)
++        self.assertIsNone(self.db.get(BlankBatchPart, third.id).deleted_at)
++
++    def test_deletion_is_written_to_history(self):
++        _first, second = self._split([(1, 5), (6, 10)], names=[None, "Иванова"])
++        self._set_status([6, 7], BLANK_STATUS_ISSUED)
++
++        delete_batch_part(self.db, part_id=second.id, user_id=7)
++        self.db.commit()
++
++        entry = self.db.execute(select(AuditLog).where(AuditLog.action == "delete")).scalar_one()
++        self.assertEqual(
++            (entry.entity_type, entry.entity_id, entry.user_id, entry.center_id),
++            ("blank_batch_part", second.id, 7, self.own.id),
++        )
++        self.assertEqual(entry.payload_json, {
++            "batch_id": self.batch.id, "part_no": 2, "name": "Иванова", "number_from": 6, "number_to": 10,
++            "forms_by_status": {"free": 3, "issued": 2},
++        })
++
++    def test_outside_numbers_are_not_skipped_because_of_issued_numbers_of_a_deleted_pack(self):
++        # Партия 1–10: пачки 2–4 и 6–8, без пачки 1, 5, 9, 10. Из второй пачки выдали 6 и 7.
++        _first, second = self._split([(2, 4), (6, 8)])
++        self._set_status([6, 7], BLANK_STATUS_ISSUED)
++
++        delete_batch_part(self.db, part_id=second.id, user_id=1)
++        self.db.commit()
++
++        # «Без пачки» начинает с 1, а не с 8: выданные 6 и 7 были в своей пачке.
++        self.assertEqual([self._take_outside() for _ in range(5)], [1, 5, 8, 9, 10])
++        self.assertIsNone(self._next_outside())
++
++    def test_numbers_of_a_deleted_pack_are_not_skipped_because_of_issued_numbers_without_pack(self):
++        # Пачка 1–5 так и не пригодилась, а без пачки уже выдали 8.
++        (first,) = self._split([(1, 5)])
++        self._set_status([8], BLANK_STATUS_ISSUED)
++        self.assertEqual(self._next_outside(), 9)
++
++        delete_batch_part(self.db, part_id=first.id, user_id=1)
++        self.db.commit()
++
++        self.assertEqual(self._unassigned(), [(1, 7, 7), (9, 10, 2)])
++        self.assertEqual([self._take_outside() for _ in range(3)], [1, 2, 3])
++
++    def test_numbers_of_a_deleted_pack_continue_after_its_last_issued_number(self):
++        (first,) = self._split([(1, 5)])
++        self._set_status([1, 2], BLANK_STATUS_ISSUED)
++        self._set_status([4], BLANK_STATUS_ISSUED)
++
++        delete_batch_part(self.db, part_id=first.id, user_id=1)
++        self.db.commit()
++
++        # Номер 3 пропущен ещё в пачке и не предлагается, как и до удаления.
++        self.assertEqual(self._next_outside(), 5)
++
++    def test_numbers_of_a_deleted_pack_can_be_picked_by_hand_as_numbers_without_pack(self):
++        _first, second = self._split([(1, 5), (6, 10)])
++        delete_batch_part(self.db, part_id=second.id, user_id=1)
++        self.db.commit()
++
++        form = get_form_by_printed_number(
++            self.db, blank_type=DRIVER, center_id=self.own.id, series="41", number_input="8", outside_parts=True,
++        )
++        self.assertEqual(form.number_value, 8)
++        self.assertIsNone(get_form_by_printed_number(
++            self.db, blank_type=DRIVER, center_id=self.own.id, series="41", number_input="3", outside_parts=True,
++        ))
++
++    def test_print_window_opened_before_deletion_gets_no_number_from_the_deleted_pack(self):
++        first, second = self._split([(1, 5), (6, 10)])
++        delete_batch_part(self.db, part_id=second.id, user_id=1)
++        self.db.commit()
++
++        with self.assertRaises(BlankPartGoneError):
++            get_next_free_form(self.db, blank_type=DRIVER, center_id=self.own.id, series="41", batch_part_id=second.id)
++        with self.assertRaises(BlankPartGoneError):
++            get_form_by_printed_number(
++                self.db, blank_type=DRIVER, center_id=self.own.id, series="41", number_input="7",
++                batch_part_id=second.id,
++            )
++        form = get_next_free_form(self.db, blank_type=DRIVER, center_id=self.own.id, series="41", batch_part_id=first.id)
++        self.assertEqual(form.number_value, 1)
++
++    def test_api_lookups_answer_409_for_a_deleted_pack(self):
++        _first, second = self._split([(1, 5), (6, 10)])
++        delete_batch_part(self.db, part_id=second.id, user_id=1)
++        self.db.commit()
++
++        calls = [
++            lambda: get_next_form(
++                blank_type=DRIVER, center_id=self.own.id, series="41", auto_create=False, strict_only=True,
++                batch_part_id=second.id, outside_parts=False, db=self.db, current_user=self.operator,
++            ),
++            lambda: get_exact_form(
++                blank_type=DRIVER, center_id=self.own.id, series="41", number="7", strict_only=True,
++                batch_part_id=second.id, outside_parts=False, db=self.db, current_user=self.operator,
++            ),
++        ]
++        for call in calls:
++            with self.assertRaises(HTTPException) as raised:
++                call()
++            self.assertEqual(raised.exception.status_code, 409)
++            self.assertIn("пачки больше нет", raised.exception.detail)
++
++        taken = get_next_form(
++            blank_type=DRIVER, center_id=self.own.id, series="41", auto_create=False, strict_only=True,
++            batch_part_id=None, outside_parts=True, db=self.db, current_user=self.operator,
++        )
++        self.assertEqual(taken.number_value, 6)
++
++    def test_new_pack_takes_numbers_of_a_deleted_pack_and_gets_the_next_number(self):
++        first, second = self._split([(1, 5), (6, 10)], names=["Иванова", "Петрова"])
++        self._set_status([6, 7], BLANK_STATUS_ISSUED)
++        delete_batch_part(self.db, part_id=second.id, user_id=1)
++        self.db.commit()
++
++        (third,) = self._split([(6, 10)], names=["Сидорова"])
++
++        self.assertEqual(third.part_no, 3)
++        self.assertEqual(
++            [(item["part_no"], item["name"], item["free_count"], item["issued_count"]) for item in self._active_parts()],
++            [(1, "Иванова", 5, 0), (3, "Сидорова", 3, 2)],
++        )
++        self.assertEqual({self._form(number).batch_part_id for number in range(6, 11)}, {third.id})
++        self.assertEqual(self._unassigned(), [])
++        # Новая пачка продолжает после выданных 6 и 7.
++        form = get_next_free_form(self.db, blank_type=DRIVER, center_id=self.own.id, series="41", batch_part_id=third.id)
++        self.assertEqual(form.number_value, 8)
++
++    def test_new_pack_may_overlap_only_the_deleted_pack(self):
++        first, second = self._split([(1, 5), (6, 10)])
++        delete_batch_part(self.db, part_id=second.id, user_id=1)
++        self.db.commit()
++
++        with self.assertRaises(BlankPartsExistError):
++            split_batch_into_parts(self.db, batch_id=self.batch.id, ranges=[(5, 7)], user_id=1)
++        self.db.rollback()
++        (third,) = self._split([(7, 9)])
++        self.assertEqual(self._unassigned(), [(6, 6, 1), (10, 10, 1)])
++        self.assertEqual([item["id"] for item in self._active_parts()], [first.id, third.id])
++
++    def test_batch_without_packs_left_can_be_split_evenly_again(self):
++        first, second = self._split([(1, 5), (6, 10)])
++        for part in (first, second):
++            delete_batch_part(self.db, part_id=part.id, user_id=1)
++        self.db.commit()
++
++        self.assertEqual(self._active_parts(), [])
++        self.assertEqual(self._unassigned(), [(1, 10, 10)])
++        parts = split_batch_into_parts(self.db, batch_id=self.batch.id, pack_size=4, user_id=1)
++        self.db.commit()
++
++        self.assertEqual([(part.part_no, part.number_from, part.number_to) for part in parts], [
++            (3, 1, 4), (4, 5, 8), (5, 9, 10),
++        ])
++        self.assertEqual(self._unassigned(), [])
++
++    def test_deleted_pack_cannot_be_renamed_or_deleted_again(self):
++        _first, second = self._split([(1, 5), (6, 10)])
++        delete_batch_part(self.db, part_id=second.id, user_id=1)
++        self.db.commit()
++
++        with self.assertRaises(BlankPartNotFoundError):
++            rename_batch_part(self.db, part_id=second.id, name="Иванова", user_id=1)
++        with self.assertRaises(BlankPartNotFoundError):
++            delete_batch_part(self.db, part_id=second.id, user_id=1)
++        self.assertEqual(len(self.db.execute(select(AuditLog).where(AuditLog.action == "delete")).all()), 1)
++
++    def test_clearing_free_numbers_removes_a_deleted_pack_with_no_numbers_left(self):
++        _first, second = self._split([(1, 5), (6, 10)])
++        delete_batch_part(self.db, part_id=second.id, user_id=1)
++        self.db.commit()
++
++        clear_free_center_blanks(self.db, center_id=self.own.id, user_id=1)
++        self.db.commit()
++
++        self.assertEqual(self.db.query(BlankBatchPart).count(), 0)
++
++    def test_api_delete_returns_the_pack_and_batches_show_its_numbers_without_pack(self):
++        _first, second = self._split([(1, 5), (6, 10)], names=[None, "Иванова"])
++        self._set_status([6], BLANK_STATUS_ISSUED)
++
++        response = delete_batch_part_endpoint(self.batch.id, second.id, db=self.db, current_user=self.operator)
++
++        self.assertEqual(
++            (response.id, response.batch_id, response.part_no, response.name, response.free_count, response.issued_count),
++            (second.id, self.batch.id, 2, "Иванова", 4, 1),
++        )
++        batches = get_batches(blank_type=None, center_id=self.own.id, db=self.db, current_user=self.operator)
++        self.assertEqual([part.part_no for part in batches[0].parts], [1])
++        self.assertEqual(
++            [(item.number_from, item.number_to, item.free_count) for item in batches[0].unassigned_ranges],
++            [(7, 10, 4)],
++        )
++        self.assertEqual(batches[0].unassigned_free_count, 4)
++        # Окно разбивки подписывает новую пачку тем номером, который она получит.
++        self.assertEqual(batches[0].next_part_no, 3)
++
++    def test_batches_tell_the_number_of_the_next_pack(self):
++        fresh = self._batch(self.own, "42", 1, 10)
++        self.db.commit()
++        first, second = self._split([(1, 5), (6, 10)])
++        for part in (first, second):
++            delete_batch_part(self.db, part_id=part.id, user_id=1)
++        self.db.commit()
++
++        batches = get_batches(blank_type=None, center_id=self.own.id, db=self.db, current_user=self.operator)
++        by_id = {batch.id: batch for batch in batches}
++        self.assertEqual((by_id[self.batch.id].parts, by_id[self.batch.id].next_part_no), ([], 3))
++        self.assertEqual(by_id[fresh.id].next_part_no, 1)
++        (third,) = self._split([(1, 10)])
++        self.assertEqual(third.part_no, 3)
++
++    def test_api_delete_refuses_pack_of_another_center(self):
++        foreign_batch = self._batch(self.foreign, "77", 1, 10)
++        self.db.commit()
++        (foreign_part,) = self._split([(1, 10)], batch=foreign_batch)
++
++        with self.assertRaises(HTTPException) as raised:
++            delete_batch_part_endpoint(foreign_batch.id, foreign_part.id, db=self.db, current_user=self.operator)
++
++        self.assertEqual(raised.exception.status_code, 403)
++        self.db.refresh(foreign_part)
++        self.assertIsNone(foreign_part.deleted_at)
++
++    def test_api_delete_refuses_pack_of_another_batch_missing_or_deleted_pack(self):
++        other_batch = self._batch(self.own, "42", 1, 10)
++        self.db.commit()
++        first, second = self._split([(1, 5), (6, 10)])
++        delete_batch_part(self.db, part_id=second.id, user_id=1)
++        self.db.commit()
++
++        for batch_id, part_id in [(other_batch.id, first.id), (self.batch.id, first.id + 100), (self.batch.id, second.id)]:
++            with self.subTest(batch_id=batch_id, part_id=part_id), self.assertRaises(HTTPException) as raised:
++                delete_batch_part_endpoint(batch_id, part_id, db=self.db, current_user=ADMIN)
++            self.assertEqual(raised.exception.status_code, 404)
++        self.db.refresh(first)
++        self.assertIsNone(first.deleted_at)
++
++    def test_api_rename_refuses_deleted_pack(self):
++        _first, second = self._split([(1, 5), (6, 10)])
++        delete_batch_part(self.db, part_id=second.id, user_id=1)
++        self.db.commit()
++
++        with self.assertRaises(HTTPException) as raised:
++            rename_batch_part_endpoint(
++                self.batch.id, second.id, BlankBatchPartNameUpdate(name="Иванова"), db=self.db, current_user=ADMIN,
++            )
++        self.assertEqual(raised.exception.status_code, 404)
++
++
++class BlankPackDeleteMigrationTests(unittest.TestCase):
++    def load_migration(self):
++        spec = importlib.util.spec_from_file_location("blank_pack_delete_migration", MIGRATION_PATH)
++        module = importlib.util.module_from_spec(spec)
++        spec.loader.exec_module(module)
++        return module
++
++    def _old_tables(self, connection):
++        # Пачки и номера в том виде, в каком они были после миграции 20261204_0032.
++        connection.execute(text(
++            "CREATE TABLE blank_batch_parts (id INTEGER PRIMARY KEY, batch_id INTEGER NOT NULL, "
++            "part_no INTEGER NOT NULL, number_from INTEGER NOT NULL, number_to INTEGER NOT NULL, "
++            "name VARCHAR(120), created_at TIMESTAMP, updated_at TIMESTAMP)"
++        ))
++        connection.execute(text(
++            "CREATE TABLE blank_forms (id INTEGER PRIMARY KEY, batch_id INTEGER, number_value INTEGER, "
++            "batch_part_id INTEGER REFERENCES blank_batch_parts (id))"
++        ))
++        connection.execute(text(
++            "INSERT INTO blank_batch_parts (id, batch_id, part_no, number_from, number_to, name) "
++            "VALUES (1, 5, 1, 1, 2, 'Иванова'), (2, 5, 2, 3, 4, NULL)"
++        ))
++        connection.execute(text(
++            "INSERT INTO blank_forms (id, batch_id, number_value, batch_part_id) "
++            "VALUES (11, 5, 1, 1), (12, 5, 2, 1), (13, 5, 3, 2), (14, 5, 4, 2), (15, 5, 5, NULL)"
++        ))
++
++    def test_existing_packs_stay_as_they_are(self):
++        engine = create_engine("sqlite:///:memory:")
++        with engine.begin() as connection:
++            self._old_tables(connection)
++            with Operations.context(MigrationContext.configure(connection)):
++                self.load_migration().upgrade()
++
++            self.assertIn("deleted_at", {column["name"] for column in inspect(connection).get_columns("blank_batch_parts")})
++            self.assertEqual(
++                connection.execute(text("SELECT id, part_no, name, deleted_at FROM blank_batch_parts ORDER BY id")).all(),
++                [(1, 1, "Иванова", None), (2, 2, None, None)],
++            )
++        engine.dispose()
++
++    def test_fresh_database_that_already_has_the_column_is_left_alone(self):
++        engine = create_engine("sqlite:///:memory:")
++        Base.metadata.create_all(engine)
++        with engine.begin() as connection:
++            with Operations.context(MigrationContext.configure(connection)):
++                self.load_migration().upgrade()
++            self.assertIn("deleted_at", {column["name"] for column in inspect(connection).get_columns("blank_batch_parts")})
++        engine.dispose()
++
++    def test_downgrade_leaves_numbers_of_deleted_packs_without_pack(self):
++        engine = create_engine("sqlite:///:memory:")
++        with engine.begin() as connection:
++            self._old_tables(connection)
++            with Operations.context(MigrationContext.configure(connection)):
++                migration = self.load_migration()
++                migration.upgrade()
++                connection.execute(text("UPDATE blank_batch_parts SET deleted_at = '2026-12-05 10:00:00' WHERE id = 2"))
++                migration.downgrade()
++
++            self.assertNotIn(
++                "deleted_at", {column["name"] for column in inspect(connection).get_columns("blank_batch_parts")}
++            )
++            self.assertEqual(connection.execute(text("SELECT id FROM blank_batch_parts")).scalars().all(), [1])
++            self.assertEqual(
++                connection.execute(text("SELECT number_value, batch_part_id FROM blank_forms ORDER BY id")).all(),
++                [(1, 1), (2, 1), (3, None), (4, None), (5, None)],
++            )
++        engine.dispose()
++
++
++if __name__ == "__main__":
++    unittest.main()
+diff --git a/backend/tests/test_blank_parts_by_numbers.py b/backend/tests/test_blank_parts_by_numbers.py
+index 92f9997..7f8362c 100644
+--- a/backend/tests/test_blank_parts_by_numbers.py
++++ b/backend/tests/test_blank_parts_by_numbers.py
+@@ -129,6 +129,18 @@ class BlankPartsByNumbersTests(unittest.TestCase):
+         self.assertIsNone(self._next(outside_parts=True))
+         self.assertEqual(self._unassigned(), [])
+ 
++    def test_numbers_issued_from_a_pack_do_not_hide_lower_numbers_without_a_pack(self):
++        # Выдача 6 из пачки 6–8 прятала от «Без пачки» свободные 1 и 5: сравнение
++        # с пачкой у номера без пачки давало в SQL NULL, и номер отбрасывался.
++        _first, second = self._split((2, 4), (6, 8))
++        self._form(6).status = BLANK_STATUS_ISSUED
++        self.db.commit()
++
++        self.assertEqual(self._next(outside_parts=True), 1)
++        self.assertEqual(self._next(batch_part_id=second.id), 7)
++        self.assertEqual(self._next_endpoint(outside_parts=True).number_value, 1)
++        self.assertEqual(self._next(), 1)
++
+     def test_a_number_typed_by_hand_without_a_pack_must_lie_outside_every_pack(self):
+         self._split((2, 4), (6, 8))
+         kwargs = dict(blank_type=DRIVER, center_id=self.center.id, series="АБ", outside_parts=True)
+diff --git a/backend/tests/test_chairman_account_role_removed.py b/backend/tests/test_chairman_account_role_removed.py
+new file mode 100644
+index 0000000..5847369
+--- /dev/null
++++ b/backend/tests/test_chairman_account_role_removed.py
+@@ -0,0 +1,207 @@
++"""Учетные записи — только «Сотрудник» и «Админ»: роли «Председатель» больше нет.
++
++Миграция 20261205_0035 переводит встроенную учетку chairman в роль «Сотрудник» отключенной и
++удаляет роль chairman. Войти по учетке нельзя, открытый сеанс заканчивается на следующем запросе,
++а журнал и документы, которые на нее ссылаются, остаются. Председатель комиссии — врач в осмотре
++(doctor_roles.code = "chairman"), его миграция не трогает. Откат возвращает роль и включает учетку.
++"""
++
++from __future__ import annotations
++
++import importlib.util
++import os
++from pathlib import Path
++import sys
++import unittest
++
++from alembic.migration import MigrationContext
++from alembic.operations import Operations
++from fastapi import HTTPException
++from sqlalchemy import create_engine, select
++from sqlalchemy.orm import Session, sessionmaker
++
++
++os.environ.setdefault("ALLOW_SQLITE", "true")
++sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
++
++import app.models  # noqa: E402,F401
++from app.api.v1.routes import auth as auth_routes  # noqa: E402
++from app.api.v1.routes import staff as staff_routes  # noqa: E402
++from app.core.security import hash_password  # noqa: E402
++from app.db.base import Base  # noqa: E402
++from app.models.audit_log import AuditLog  # noqa: E402
++from app.models.service import DoctorRole  # noqa: E402
++from app.models.user import Role, User  # noqa: E402
++from app.schemas.auth import LoginRequest  # noqa: E402
++
++
++MIGRATION_PATH = (
++    Path(__file__).resolve().parents[1] / "migrations" / "versions" / "20261205_0035_remove_chairman_account_role.py"
++)
++
++
++def load_migration():
++    spec = importlib.util.spec_from_file_location("remove_chairman_account_role", MIGRATION_PATH)
++    module = importlib.util.module_from_spec(spec)
++    spec.loader.exec_module(module)
++    return module
++
++
++class ChairmanAccountRoleMigrationTests(unittest.TestCase):
++    def setUp(self):
++        self.engine = create_engine("sqlite:///:memory:")
++        Base.metadata.create_all(self.engine)
++        self.Session = sessionmaker(bind=self.engine)
++        self.migration = load_migration()
++        self.original_session_local = auth_routes.SessionLocal
++        auth_routes.SessionLocal = self.Session
++
++    def tearDown(self):
++        auth_routes.SessionLocal = self.original_session_local
++        self.engine.dispose()
++
++    def _migrate(self, step: str = "upgrade") -> None:
++        with self.engine.begin() as connection:
++            with Operations.context(MigrationContext.configure(connection)):
++                getattr(self.migration, step)()
++
++    def _add_accounts(self, accounts: dict[str, str]) -> None:
++        """Учетки как в базе до обновления: логин -> роль; недостающие роли заводятся."""
++        with Session(self.engine) as db:
++            roles = {role.code: role for role in db.execute(select(Role)).scalars()}
++            for role_code in accounts.values():
++                if role_code not in roles:
++                    roles[role_code] = Role(code=role_code, name=role_code)
++                    db.add(roles[role_code])
++            db.flush()
++            for login, role_code in accounts.items():
++                db.add(
++                    User(
++                        role_id=roles[role_code].id,
++                        login=login,
++                        password_hash=hash_password(f"{login}123"),
++                        full_name=login,
++                        is_active=True,
++                    )
++                )
++            db.commit()
++
++    def _accounts(self) -> dict[str, tuple[str, bool]]:
++        with Session(self.engine) as db:
++            rows = db.execute(select(User.login, Role.code, User.is_active).join(Role, User.role_id == Role.id)).all()
++            return {login: (role_code, is_active) for login, role_code, is_active in rows}
++
++    def _role_codes(self) -> list[str]:
++        with Session(self.engine) as db:
++            return sorted(db.execute(select(Role.code)).scalars())
++
++    def test_chairman_account_becomes_a_disabled_employee_and_the_role_is_gone(self):
++        self._add_accounts({"admin": "admin", "anna": "employee", "chairman": "chairman"})
++        with Session(self.engine) as db:
++            chairman_id = db.execute(select(User.id).where(User.login == "chairman")).scalar_one()
++            # Журнал ссылается на учетку: стереть ее нельзя, поэтому она остается отключенной.
++            db.add(AuditLog(user_id=chairman_id, entity_type="client", entity_id=1, action="create"))
++            db.commit()
++
++        self._migrate()
++
++        self.assertEqual(
++            self._accounts(),
++            {"admin": ("admin", True), "anna": ("employee", True), "chairman": ("employee", False)},
++        )
++        self.assertEqual(self._role_codes(), ["admin", "employee"])
++        with Session(self.engine) as db:
++            self.assertEqual(db.execute(select(AuditLog.user_id)).scalar_one(), chairman_id)
++            # В списке сотрудников учетка видна отключенной, как любая отключенная учетка.
++            admin = db.execute(select(User).where(User.login == "admin")).scalar_one()
++            listed = {user.login: user for user in staff_routes.list_staff(_=admin, db=db)}
++            self.assertEqual(set(listed), {"admin", "anna", "chairman"})
++            self.assertFalse(listed["chairman"].is_active)
++
++    def test_open_chairman_session_ends_and_the_old_password_no_longer_signs_in(self):
++        self._add_accounts({"chairman": "chairman", "anna": "employee"})
++        with Session(self.engine) as db:
++            tokens = {user.login: auth_routes.build_access_token(user) for user in db.execute(select(User)).scalars()}
++
++        self._migrate()
++
++        with Session(self.engine) as db:
++            with self.assertRaises(HTTPException) as raised:
++                auth_routes.get_current_user(authorization=f"Bearer {tokens['chairman']}", db=db)
++            self.assertEqual(raised.exception.status_code, 401)
++            # Сеанс сотрудника не задет.
++            self.assertEqual(auth_routes.get_current_user(authorization=f"Bearer {tokens['anna']}", db=db).login, "anna")
++        with self.assertRaises(HTTPException) as raised:
++            auth_routes.login(LoginRequest(login="chairman", password="chairman123"))
++        self.assertEqual(raised.exception.status_code, 401)
++
++    def test_employee_role_is_created_when_the_database_has_none(self):
++        self._add_accounts({"admin": "admin", "chairman": "chairman"})
++
++        self._migrate()
++
++        self.assertEqual(self._accounts(), {"admin": ("admin", True), "chairman": ("employee", False)})
++        with Session(self.engine) as db:
++            employee = db.execute(select(Role).where(Role.code == "employee")).scalar_one()
++            self.assertEqual(employee.name, "Сотрудник")
++
++    def test_role_without_accounts_is_simply_removed(self):
++        self._add_accounts({"admin": "admin"})
++        with Session(self.engine) as db:
++            db.add(Role(code="chairman", name="Председатель"))
++            db.commit()
++
++        self._migrate()
++
++        self.assertEqual(self._role_codes(), ["admin"])
++        self.assertEqual(self._accounts(), {"admin": ("admin", True)})
++
++    def test_a_fresh_database_and_a_second_run_change_nothing(self):
++        self._migrate()
++        self.assertEqual(self._role_codes(), [])
++
++        self._add_accounts({"admin": "admin", "chairman": "chairman"})
++        self._migrate()
++        self._migrate()
++        self.assertEqual(self._accounts(), {"admin": ("admin", True), "chairman": ("employee", False)})
++        self.assertEqual(self._role_codes(), ["admin", "employee"])
++
++    def test_chairman_doctor_specialty_is_not_touched(self):
++        with Session(self.engine) as db:
++            db.add(DoctorRole(code="chairman", name="Председатель", sort_order=130, is_active=True))
++            db.commit()
++        self._add_accounts({"chairman": "chairman"})
++
++        self._migrate()
++
++        with Session(self.engine) as db:
++            specialty = db.execute(select(DoctorRole).where(DoctorRole.code == "chairman")).scalar_one()
++            self.assertEqual((specialty.name, specialty.is_active), ("Председатель", True))
++
++    def test_downgrade_brings_back_the_chairman_account(self):
++        self._add_accounts({"admin": "admin", "anna": "employee", "chairman": "chairman"})
++        self._migrate()
++
++        self._migrate("downgrade")
++
++        self.assertEqual(
++            self._accounts(),
++            {"admin": ("admin", True), "anna": ("employee", True), "chairman": ("chairman", True)},
++        )
++        self.assertEqual(self._role_codes(), ["admin", "chairman", "employee"])
++        with Session(self.engine) as db:
++            role = db.execute(select(Role).where(Role.code == "chairman")).scalar_one()
++            self.assertEqual(role.name, "Председатель")
++
++    def test_downgrade_without_the_chairman_account_changes_nothing(self):
++        self._add_accounts({"admin": "admin", "anna": "employee"})
++        self._migrate()
++
++        self._migrate("downgrade")
++
++        self.assertEqual(self._accounts(), {"admin": ("admin", True), "anna": ("employee", True)})
++        self.assertEqual(self._role_codes(), ["admin", "employee"])
++
++
++if __name__ == "__main__":
++    unittest.main()
+diff --git a/backend/tests/test_employee_role_merge.py b/backend/tests/test_employee_role_merge.py
+index efc39e9..b3d6555 100644
+--- a/backend/tests/test_employee_role_merge.py
++++ b/backend/tests/test_employee_role_merge.py
+@@ -3,8 +3,9 @@
+ Миграция 20261204_0033 переводит учетки ролей doctor, operator и самой старой registrar в роль
+ employee и удаляет прежние роли; админ и председатель не меняются. Сеансы при этом не
+ завершаются: открытая вкладка продолжает работать, а сервер уже дает ей права обеих ролей.
+-Seed на новой базе заводит только председателя, сотрудника и админа. Откат возвращает роли
+-врача и оператора и делает всех сотрудников операторами: кто был врачом, после слияния не хранится.
++Seed на новой базе заводит только сотрудника и админа: роль председателя убрала миграция
++20261205_0035. Откат возвращает роли врача и оператора и делает всех сотрудников операторами:
++кто был врачом, после слияния не хранится.
+ """
+ 
+ from __future__ import annotations
+@@ -167,7 +168,8 @@ class EmployeeRoleMigrationTests(unittest.TestCase):
+ 
+ 
+ class SeedRolesTests(unittest.TestCase):
+-    def test_seed_creates_only_chairman_employee_and_admin(self):
++    # Роль «Председатель» и встроенную учетку chairman seed больше не заводит (миграция 20261205_0035).
++    def test_seed_creates_only_employee_and_admin(self):
+         engine = create_engine("sqlite:///:memory:")
+         Base.metadata.create_all(engine)
+         try:
+@@ -179,9 +181,9 @@ class SeedRolesTests(unittest.TestCase):
+ 
+             with Session(engine) as db:
+                 roles = {role.code: role.name for role in db.execute(select(Role)).scalars()}
+-                self.assertEqual(roles, {"chairman": "Председатель", "employee": "Сотрудник", "admin": "Админ"})
++                self.assertEqual(roles, {"employee": "Сотрудник", "admin": "Админ"})
+                 accounts = dict(db.execute(select(User.login, Role.code).join(Role, User.role_id == Role.id)).all())
+-                self.assertEqual(accounts, {"admin": "admin", "chairman": "chairman"})
++                self.assertEqual(accounts, {"admin": "admin"})
+         finally:
+             engine.dispose()
+ 
+diff --git a/backend/tests/test_staff_center_scope.py b/backend/tests/test_staff_center_scope.py
+index 24bd5d4..6152a01 100644
+--- a/backend/tests/test_staff_center_scope.py
++++ b/backend/tests/test_staff_center_scope.py
+@@ -29,7 +29,7 @@ from app.schemas.user_admin import StaffCentersUpdate, StaffUserCreate  # noqa:
+ 
+ 
+ class StaffCenterScopeTests(unittest.TestCase):
+-    ROLE_CODES = ("chairman", "admin", "employee")
++    ROLE_CODES = ("admin", "employee")
+ 
+     def setUp(self):
+         self.engine = create_engine("sqlite:///:memory:")
+@@ -64,13 +64,6 @@ class StaffCenterScopeTests(unittest.TestCase):
+                         password_hash=hash_password("employee123"),
+                         full_name="Сотрудник второго центра",
+                     ),
+-                    User(
+-                        role_id=roles["chairman"].id,
+-                        center_id=first.id,
+-                        login="chairman",
+-                        password_hash=hash_password("chairman123"),
+-                        full_name="Председатель",
+-                    ),
+                 ]
+             )
+             db.commit()
+@@ -131,12 +124,6 @@ class StaffCenterScopeTests(unittest.TestCase):
+         self.assertEqual(response.center_name, "Второй центр")
+         self.assertFalse(response.all_centers)
+ 
+-    def test_chairman_is_pinned_like_any_other_employee(self):
+-        response = auth_routes.login(LoginRequest(login="chairman", password="chairman123"))
+-
+-        self.assertEqual(response.center_id, self.first_id)
+-        self.assertFalse(response.all_centers)
+-
+     def test_admin_login_sees_all_centers_even_with_a_stored_center(self):
+         response = auth_routes.login(LoginRequest(login="admin", password="admin123"))
+ 
+@@ -295,12 +282,6 @@ class StaffCenterScopeTests(unittest.TestCase):
+             employee = db.execute(select(User).where(User.login == "employee")).scalar_one()
+             self.assertEqual(employee.center_id, self.second_id)
+ 
+-    def test_chairman_can_be_given_several_centers_like_anyone(self):
+-        with self.Session() as db:
+-            updated = self._update(db, "chairman", [self.first_id, self.second_id])
+-
+-            self.assertEqual(self._center_names(updated), ["Первый центр", "Второй центр"])
+-
+     def test_deleting_an_employee_drops_the_extra_center_links(self):
+         with self.Session() as db:
+             created = self._create(db, center_ids=[self.first_id, self.second_id])
+diff --git a/backend/tests/test_work_schedule.py b/backend/tests/test_work_schedule.py
+index 5dd33d3..9f6e157 100644
+--- a/backend/tests/test_work_schedule.py
++++ b/backend/tests/test_work_schedule.py
+@@ -590,10 +590,11 @@ class StatsTests(WorkScheduleTests):
+ 
+ 
+ class AccessTests(WorkScheduleTests):
+-    def test_table_lists_the_center_staff_in_role_order(self):
++    def test_table_lists_the_center_employees_by_name(self):
++        # Учетных ролей две — «Сотрудник» и «Админ»; учетка прежней роли «Председатель» в таблицу не попадает.
+         with self.Session() as db:
+             grid = self._grid(db, "admin", "center-a")
+-            self.assertEqual([row.full_name for row in grid.rows], ["Анна", "Борис", "Ольга", "Председатель"])
++            self.assertEqual([row.full_name for row in grid.rows], ["Анна", "Борис", "Ольга"])
+             self.assertTrue(grid.can_edit)
+             self.assertEqual((grid.center.name, grid.center.color), ("Мед-Авто", service.CENTER_PALETTE[0]))
+             self.assertEqual([row.full_name for row in self._grid(db, "admin", "center-b").rows], ["Виктор"])
+@@ -646,7 +647,8 @@ class AccessTests(WorkScheduleTests):
+             center_a = self._center(db, "center-a")
+             routed = routes.read_stats(year=2026, month=11, center_id=center_a.id, viewer=self._user(db, "admin"), db=db)
+             rows = {row.full_name: row for row in routed.rows}
+-            self.assertTrue({"Анна", "Ольга", "Борис", "Председатель"} <= set(rows))
++            self.assertTrue({"Анна", "Ольга", "Борис"} <= set(rows))
++            self.assertNotIn("Председатель", rows)
+             self.assertEqual(rows["Анна"].hourly_rate, 300.0)
+             self.assertIsNone(rows["Борис"].hourly_rate)
+ 
+diff --git a/frontend/public/demo/app.js b/frontend/public/demo/app.js
+index ca573a3..f4a0419 100644
+--- a/frontend/public/demo/app.js
++++ b/frontend/public/demo/app.js
+@@ -449,9 +449,9 @@ const navItems = [
+   { id: "status", label: "Статус", toast: "Открыт раздел: Статус" },
+ ];
+ 
+-// Учетные записи сотрудников и отчеты — только у админа. Председатель заходит в программу
+-// постоянно, но этих разделов не видит; сервер закрывает те же маршруты по роли, так что
+-// скрытого пункта меню для защиты недостаточно и не нужно.
++// Учетные записи бывают двух ролей: «Сотрудник» (employee) и «Админ» (admin).
++// Учетные записи сотрудников и отчеты — только у админа; сервер закрывает те же маршруты
++// по роли, так что скрытого пункта меню для защиты недостаточно и не нужно.
+ function canManageEmployeeWorkspace() {
+   return appState.auth.roleCode === "admin";
+ }
+@@ -474,18 +474,18 @@ function canAccessCashWorkspace() {
+   return ["admin", "employee"].includes(appState.auth.roleCode);
+ }
+ 
+-// «Шаблоны» и «XML» — служебные разделы: сотрудник их не открывает. Файлы шаблонов
+-// и XML-выгрузки сервер закрывает по той же паре ролей.
++// «Шаблоны» и «XML» — служебные разделы админа: сотрудник их не открывает. Файлы шаблонов
++// и XML-выгрузки сервер закрывает так же.
+ const SERVICE_WORKSPACE_PAGES = ["templates", "xml"];
+ 
+ function canAccessServiceWorkspace() {
+-  return ["admin", "chairman"].includes(appState.auth.roleCode);
++  return appState.auth.roleCode === "admin";
+ }
+ 
+ // «Бланки» открыты сотруднику. Очистка раздела только у админа (canClearBlanks в blanks-page.js),
+ // сервер проверяет то же, см. require_blank_clear_access.
+ function canAccessBlanksWorkspace() {
+-  return ["admin", "chairman", "employee"].includes(appState.auth.roleCode);
++  return ["admin", "employee"].includes(appState.auth.roleCode);
+ }
+ 
+ // Удаление всех клиентов необратимо, поэтому кнопка есть только у админа;
+@@ -3387,49 +3387,15 @@ async function resolveCenterIdForVisit(visit, client) {
+   throw new Error(`Не удалось определить центр для обращения: ${candidateNames.join(", ") || "центр не указан"}`);
+ }
+ 
+-// Раньше председатель входил по зашитому в код токену, минуя сервер. Теперь токен
+-// выдает только сервер: в нем есть метка сеанса, без которой «Выйти у всех» не
+-// смогло бы обесценить чужие сеансы. Локальный вход остается лишь на случай, когда
+-// backend вообще не отвечает.
+-const OFFLINE_CHAIRMAN_SESSION = {
+-  accessToken: "demo-offline-chairman",
+-  userName: "Председатель комиссии",
+-  roleCode: "chairman",
+-  roleName: "Председатель",
+-};
+-
+-function isBackendUnreachableError(error) {
+-  const message = error?.message || String(error || "");
+-  return (
+-    message.includes("Failed to fetch") ||
+-    message.includes("NetworkError") ||
+-    message.includes("Backend недоступен") ||
+-    message.includes("Сервер не ответил")
+-  );
+-}
+-
++// Токен выдает только сервер: в нем есть метка сеанса, без которой «Выйти у всех» не
++// смогло бы обесценить чужие сеансы. Входа в обход сервера нет: прежний вход председателя
++// без сервера убран вместе с его учетной записью.
+ async function loginDemoStaff(login, password) {
+-  const isOfflineChairman =
+-    String(login).trim() === "chairman" && String(password).trim() === "chairman123";
+-
+-  let response;
+-  try {
+-    response = await apiRequest("/auth/login", {
+-      method: "POST",
+-      body: { login, password },
+-      headers: {},
+-    });
+-  } catch (error) {
+-    if (!isOfflineChairman || !isBackendUnreachableError(error)) throw error;
+-    appState.auth = { ...OFFLINE_CHAIRMAN_SESSION };
+-    persistDemoState();
+-    return {
+-      access_token: appState.auth.accessToken,
+-      user_name: appState.auth.userName,
+-      role_code: appState.auth.roleCode,
+-      role_name: appState.auth.roleName,
+-    };
+-  }
++  const response = await apiRequest("/auth/login", {
++    method: "POST",
++    body: { login, password },
++    headers: {},
++  });
+ 
+   const centerBeforeLogin = getWorkspaceCenterName();
+   appState.auth = {
+@@ -7861,7 +7827,7 @@ function showStaffEmailEditError(form, message) {
+ 
+ function renderEmployeePage() {
+   const canManageStaff = canManageEmployeeWorkspace();
+-  const canEndAllSessions = ["chairman", "admin"].includes(appState.auth.roleCode);
++  const canEndAllSessions = appState.auth.roleCode === "admin";
+   const userName = appState.auth.userName || "Не авторизован";
+   const roleName = appState.auth.roleName || "Нет роли";
+ 
+@@ -7996,7 +7962,7 @@ function renderEmployeePage() {
+                                   <button class="ghost-button" type="button" data-edit-staff-schedule="${escapeHtml(user.id)}">График</button>
+                                   ${user.role?.code === "admin" ? `<button class="ghost-button" type="button" data-edit-staff-email="${escapeHtml(user.id)}" title="Почта, на которую приходят уведомления">Почта</button>` : ""}
+                                   ${user.all_centers ? "" : `<button class="ghost-button" type="button" data-edit-staff-centers="${escapeHtml(user.id)}">Центры</button>`}
+-                                  ${user.is_active && user.role?.code !== "chairman" && Number(user.id) !== Number(appState.auth.userId) ? `<button class="ghost-button" type="button" data-delete-staff-user="${escapeHtml(user.id)}" data-delete-staff-name="${escapeHtml(user.full_name || user.login || "сотрудник")}">Удалить</button>` : ""}
++                                  ${user.is_active && Number(user.id) !== Number(appState.auth.userId) ? `<button class="ghost-button" type="button" data-delete-staff-user="${escapeHtml(user.id)}" data-delete-staff-name="${escapeHtml(user.full_name || user.login || "сотрудник")}">Удалить</button>` : ""}
+                                 </div>
+                               </div>
+                               <div class="table-row__meta">${escapeHtml(user.login)} · ${escapeHtml(user.role?.name || "Без роли")} · ${escapeHtml(formatStaffCenterLabel(user))}</div>
+@@ -8996,7 +8962,7 @@ function renderTemplatesPage() {
+   const documentTemplates = (Array.isArray(data.documentTemplates) ? data.documentTemplates : []).filter(
+     (template) => template.listed_on_templates_page !== false,
+   );
+-  const canManageTemplates = ["admin", "chairman"].includes(appState.auth.roleCode);
++  const canManageTemplates = appState.auth.roleCode === "admin";
+   const templateCenterName = getWorkspaceCenterName();
+   const templateCenterNote = getPinnedCenterName()
+     ? "У каждого медцентра свои файлы шаблонов: загруженный здесь файл печатается только в этом центре."
+@@ -11709,6 +11675,22 @@ async function loadDriverFlowBatchParts(flowState) {
+   }
+ }
+ 
++// Пачку удалили в разделе «Бланки», пока было открыто окно печати: сервер отвечает 409.
++function isDeletedBlankPartError(error) {
++  return Number(error?.status) === 409 && String(error?.message || "").includes("пачки больше нет");
++}
++
++// Удалённой пачки в списке больше нет: перечитываем пачки серии и говорим оператору, что выбрать.
++async function reloadDriverFlowBatchPartsAfterDelete(flowState) {
++  await loadDriverFlowBatchParts(flowState);
++  if (flowState.batchPartsError) return flowState.batchPartsError;
++  if (!flowState.batchParts.length) {
++    return "Выбранную пачку удалили в разделе «Бланки». Других пачек у этой серии нет: подберите номер ещё раз.";
++  }
++  const canTakeOutside = flowState.batchParts.some((part) => part.id === BLANK_PART_OUTSIDE);
++  return `Выбранную пачку удалили в разделе «Бланки». Выберите свою пачку${canTakeOutside ? " или «Без пачки»" : ""} заново.`;
++}
++
+ // Номер пачки и присвоенное ей название («Пачка 2 «Иванова»»): по названию оператор находит свою.
+ function formatBlankBatchPartTitle(part) {
+   const name = String(part?.name || "").trim();
+@@ -11952,7 +11934,9 @@ async function openDriverPrintFlow(options = {}) {
+       applyDriverFlowBatchPart(query, flowState);
+       flowState.currentBlank = normalizeDriverPrintBlank(await apiRequest(`/blanks/forms/next?${query.toString()}`));
+     } catch (error) {
+-      flowState.error = humanizeApiError(error, "Не удалось подобрать свободный бланк");
++      flowState.error = isDeletedBlankPartError(error)
++        ? await reloadDriverFlowBatchPartsAfterDelete(flowState)
++        : humanizeApiError(error, "Не удалось подобрать свободный бланк");
+     }
+   }
+ 
+@@ -12366,9 +12350,11 @@ async function openDriverPrintFlow(options = {}) {
+         flowState.currentBlank = null;
+         const requestedSeriesLabel = normalizeBlankSeries(lookupSeries || flowState.selectedSeries) || "выбранной серии";
+         const message = humanizeApiError(error, "Не удалось подобрать свободный бланк");
+-        flowState.error = message.includes("Свободные бланки") && message.includes("не найдены")
+-          ? `В «${flowState.centerName}» нет свободных бланков серии ${requestedSeriesLabel}. Добавьте диапазон в разделе «Бланки» этого медцентра.`
+-          : message;
++        flowState.error = isDeletedBlankPartError(error)
++          ? await reloadDriverFlowBatchPartsAfterDelete(flowState)
++          : message.includes("Свободные бланки") && message.includes("не найдены")
++            ? `В «${flowState.centerName}» нет свободных бланков серии ${requestedSeriesLabel}. Добавьте диапазон в разделе «Бланки» этого медцентра.`
++            : message;
+       } finally {
+         flowState.loading = false;
+         renderFlow();
+@@ -12415,7 +12401,9 @@ async function openDriverPrintFlow(options = {}) {
+         showToast(`Выбран бланк ${nextParts.fullNumber || nextParts.number}, номер записан в историю`);
+       } catch (error) {
+         flowState.currentBlank = null;
+-        flowState.error = humanizeApiError(error, "Бланк с таким номером не найден в заведённых партиях");
++        flowState.error = isDeletedBlankPartError(error)
++          ? await reloadDriverFlowBatchPartsAfterDelete(flowState)
++          : humanizeApiError(error, "Бланк с таким номером не найден в заведённых партиях");
+       } finally {
+         flowState.loading = false;
+         renderFlow();
+@@ -12510,7 +12498,10 @@ async function openDriverPrintFlow(options = {}) {
+           showToast(flowState.error);
+         }
+       } catch (error) {
+-        flowState.error = humanizeApiError(error, "Не удалось заменить бракованный бланк");
++        // 409 об удалённой пачке приходит на подборе следующего номера: бланк уже списан.
++        flowState.error = isDeletedBlankPartError(error)
++          ? `Бланк ${currentBlank.full_number || ""} списан. ${await reloadDriverFlowBatchPartsAfterDelete(flowState)}`
++          : humanizeApiError(error, "Не удалось заменить бракованный бланк");
+       } finally {
+         flowState.loading = false;
+         renderFlow();
+@@ -15000,6 +14991,12 @@ function bindContentEvents() {
+           showToast(humanizeApiError(error, "Не удалось загрузить пачки бланков"));
+         }
+       };
++      // Пачку удалили, пока окно было открыто: перечитываем пачки серии и перерисовываем список.
++      const reloadChairmanBatchPartsAfterDelete = async (series) => {
++        const message = await reloadDriverFlowBatchPartsAfterDelete(await getChairmanBatchState(series));
++        void refreshChairmanBatchControls();
++        return message;
++      };
+       const chairmanNumberInput = document.getElementById(certificateTemplateMenu ? "chairmanCertificateBlankNumber" : "chairmanPrintBlankNumber");
+       const setChairmanBlankBusy = (busy) => {
+         if (chairmanPrintBlankState.blanks !== selectedPrintBlanks) return;
+@@ -15032,7 +15029,9 @@ function bindContentEvents() {
+           showToast(`Бланк ${blank.full_number} проверен, выбор записан в историю`);
+         } catch (error) {
+           selectedPrintBlanks.delete(series);
+-          showToast(humanizeApiError(error, "Номер не найден в заведённых партиях или уже занят"));
++          showToast(isDeletedBlankPartError(error)
++            ? await reloadChairmanBatchPartsAfterDelete(series)
++            : humanizeApiError(error, "Номер не найден в заведённых партиях или уже занят"));
+         } finally {
+           setChairmanBlankBusy(false);
+         }
+@@ -15074,6 +15073,9 @@ function bindContentEvents() {
+           chairmanBlankNumberEdited = false;
+           chairmanManualDrafts.delete(normalizedSeries);
+           return blank;
++        } catch (error) {
++          if (isDeletedBlankPartError(error)) throw new Error(await reloadChairmanBatchPartsAfterDelete(normalizedSeries));
++          throw error;
+         } finally {
+           setChairmanBlankBusy(false);
+         }
+@@ -15158,9 +15160,10 @@ function bindContentEvents() {
+           if (!isCurrentLookup()) return null;
+           selectedPrintBlanks.delete(normalizedSeries);
+           if (input && !input.value) input.value = splitExistingBlankNumber(normalizedSeries);
+-          if (!options.silent) {
+-            showToast(humanizeApiError(error, `Свободный номер ${normalizedSeries} не найден`));
+-          }
++          const message = isDeletedBlankPartError(error)
++            ? await reloadChairmanBatchPartsAfterDelete(normalizedSeries)
++            : humanizeApiError(error, `Свободный номер ${normalizedSeries} не найден`);
++          if (!options.silent) showToast(message);
+           return null;
+         } finally {
+           setChairmanBlankBusy(false);
+diff --git a/frontend/public/demo/blanks-page.js b/frontend/public/demo/blanks-page.js
+index a12a63e..1cf3b65 100644
+--- a/frontend/public/demo/blanks-page.js
++++ b/frontend/public/demo/blanks-page.js
+@@ -1005,8 +1005,12 @@
+     return "";
+   }
+ 
++  // Номер следующей пачки присылает сервер: номера удалённых пачек новым не достаются,
++  // поэтому после удаления «Пачки 2» новая пачка — «Пачка 3».
+   function getNextPartNo(batch) {
+-    return (batch.parts || []).reduce((max, part) => Math.max(max, Number(part.part_no) || 0), 0) + 1;
++    const afterParts = (batch.parts || []).reduce((max, part) => Math.max(max, Number(part.part_no) || 0), 0) + 1;
++    const fromServer = Number(batch.next_part_no);
++    return Number.isInteger(fromServer) && fromServer > afterParts ? fromServer : afterParts;
+   }
+ 
+   function openBatchSplitForm(batchId = null) {
+@@ -1434,14 +1438,17 @@
+       return '<article class="card"><h3>Пачки бланков</h3><p class="muted">В этом медцентре пачек пока нет. Нажмите «Разбить на пачки», выберите партию и номера пачек.</p></article>';
+     }
+     return `<article class="card"><h3>Пачки бланков</h3>
+-      <p class="muted">При печати выберите свою пачку в списке «Пачка оператора». Присвойте пачке название, например фамилию оператора, и её будет легко найти в этом списке. Здесь показаны все пачки текущего медцентра, включая закончившиеся. Свободные номера, не вошедшие в пачки, собраны в карточке «Без пачки»: при печати их берут пунктом «Без пачки» в том же списке.</p>
++      <p class="muted">При печати выберите свою пачку в списке «Пачка оператора». Присвойте пачке название, например фамилию оператора, и её будет легко найти в этом списке. Здесь показаны все пачки текущего медцентра, включая закончившиеся. Свободные номера, не вошедшие в пачки, собраны в карточке «Без пачки»: при печати их берут пунктом «Без пачки» в том же списке. Ненужную пачку можно удалить: её свободные номера вернутся в «Без пачки».</p>
+       <div class="blank-packs-list">${batches.flatMap((batch) => [...batch.parts.map((part) => `<section class="blank-pack-card">
+           <strong>${esc(packTitle(part))} · ${esc(getFormTypeName(batch))}</strong>
+           <span>${esc(formatBlankRange(batch, part.number_from, part.number_to))}</span>
+           <span class="muted">Партия ${Number(batch.id)} · ${batch.series ? `серия ${esc(batch.series)}` : "без серии"}</span>
+           <span>Свободно: <strong>${Number(part.free_count || 0)}</strong> · Выдано: ${Number(part.issued_count || 0)}</span>
+           ${batch.comment ? `<span class="muted">${esc(batch.comment)}</span>` : ""}
+-          <button type="button" class="ghost-button blank-pack-card__name" data-blank-pack-name="${Number(part.id)}" data-blank-pack-batch="${Number(batch.id)}">${part.name ? "Изменить название" : "Присвоить название"}</button>
++          <div class="blank-pack-card__actions">
++            <button type="button" class="ghost-button blank-pack-card__name" data-blank-pack-name="${Number(part.id)}" data-blank-pack-batch="${Number(batch.id)}">${part.name ? "Изменить название" : "Присвоить название"}</button>
++            <button type="button" class="ghost-button danger-button" data-blank-pack-delete="${Number(part.id)}" data-blank-pack-batch="${Number(batch.id)}">Удалить пачку</button>
++          </div>
+         </section>`), renderUnassignedPackCard(batch)]).join("")}</div></article>`;
+   }
+ 
+@@ -1505,6 +1512,61 @@
+     input.select?.();
+   }
+ 
++  // Удаление пачки: её свободные номера возвращаются в «Без пачки». Выданные номера,
++  // история выдачи и документы не меняются, номер удалённой пачки новой не достаётся.
++  function openPackDeleteForm(batchId, partId) {
++    const batch = (window.data?.blanksBatches || []).find((item) => Number(item.id) === Number(batchId));
++    const part = (batch?.parts || []).find((item) => Number(item.id) === Number(partId));
++    if (!batch || !part) {
++      window.showToast?.("Пачка не найдена. Нажмите «Обновить».");
++      return;
++    }
++    const title = packTitle(part);
++    const free = Number(part.free_count || 0);
++    window.openActionModal("Удалить пачку", `
++      <form id="blankPackDeleteForm" class="blank-split-form">
++        <p><strong>${esc(title)}</strong> · ${esc(getFormTypeName(batch))} · ${esc(formatBlankRange(batch, part.number_from, part.number_to))}</p>
++        <p>Свободно: <strong>${free}</strong> · Выдано: ${Number(part.issued_count || 0)}</p>
++        <p>${free
++          ? `Свободные номера пачки (${free}) вернутся в «Без пачки»: при печати их возьмут пунктом «Без пачки», из них можно сделать новую пачку.`
++          : "Свободных номеров в пачке нет: она просто исчезнет со вкладки «Пачки»."}</p>
++        <p class="muted">Выданные и испорченные номера, история выдачи и документы не изменятся. Кто печатал из этой пачки, выберет пачку заново.</p>
++        <div data-pack-delete-error class="form-error" role="alert" hidden></div>
++        <div class="visit-form__actions">
++          <button type="button" class="ghost-button" data-pack-delete-cancel>Отмена</button>
++          <button type="submit" class="ghost-button danger-button">Удалить пачку</button>
++        </div>
++      </form>`, "modal--blank-split");
++    const form = document.getElementById("blankPackDeleteForm");
++    if (!form) return;
++    const errorBox = form.querySelector("[data-pack-delete-error]");
++    let deleting = false;
++    form.querySelector("[data-pack-delete-cancel]").addEventListener("click", () => window.closeActionModal());
++    form.addEventListener("submit", async (event) => {
++      event.preventDefault();
++      if (deleting) return;
++      deleting = true;
++      errorBox.hidden = true;
++      const controls = [...form.querySelectorAll("button")];
++      controls.forEach((control) => { control.disabled = true; });
++      try {
++        const deleted = await window.apiRequest(`/blanks/batches/${Number(batch.id)}/parts/${Number(part.id)}`, { method: "DELETE" });
++        if (document.getElementById("blankPackDeleteForm") === form) window.closeActionModal();
++        const returned = Number(deleted?.free_count ?? free);
++        window.showToast?.(returned
++          ? `${title} удалена: свободные номера (${returned}) вернулись в «Без пачки»`
++          : `${title} удалена`);
++        await loadBlanksData({ force: true });
++      } catch (error) {
++        errorBox.textContent = humanizeBlanksError(error, "Не удалось удалить пачку");
++        errorBox.hidden = false;
++      } finally {
++        deleting = false;
++        controls.forEach((control) => { control.disabled = false; });
++      }
++    });
++  }
++
+   function renderActiveTab() {
+     const tab = window.appState?.blanksTab || "overview";
+     if (tab === "batches") return renderBatchesTab();
+@@ -1746,6 +1808,12 @@
+       );
+     });
+ 
++    document.querySelectorAll("[data-blank-pack-delete]").forEach((button) => {
++      button.addEventListener("click", () =>
++        openPackDeleteForm(Number(button.dataset.blankPackBatch), Number(button.dataset.blankPackDelete)),
++      );
++    });
++
+     document.querySelectorAll("[data-blank-spoil]").forEach((button) => {
+       button.addEventListener("click", async () => {
+         const formId = button.dataset.blankSpoil;
+diff --git a/frontend/public/demo/index.html b/frontend/public/demo/index.html
+index 75f6ef1..f55f100 100644
+--- a/frontend/public/demo/index.html
++++ b/frontend/public/demo/index.html
+@@ -4,7 +4,7 @@
+     <meta charset="UTF-8" />
+     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+     <title>MedCenters Demo</title>
+-    <link rel="stylesheet" href="./styles.css?v=20261205-print-on-this-pc-v1" />
++    <link rel="stylesheet" href="./styles.css?v=20261205-pack-delete-two-roles-v1" />
+   </head>
+   <body>
+     <div class="app-shell">
+@@ -100,8 +100,8 @@
+     <script src="./work-status.js?v=20261108-marks-work-status-v1"></script>
+     <script src="./audit-journal.js?v=20261107-centers-fact-from-marks-v1"></script>
+     <script src="./print-agents.js?v=20261205-print-on-this-pc-v1"></script>
+-    <script src="./app.js?v=20261205-print-on-this-pc-v1"></script>
+-    <script src="./blanks-page.js?v=20261204-blank-packs-by-numbers-v1"></script>
++    <script src="./app.js?v=20261205-pack-delete-two-roles-v1"></script>
++    <script src="./blanks-page.js?v=20261205-pack-delete-two-roles-v1"></script>
+     <script src="./services-page.js?v=20261030-semd-services-group-v1"></script>
+     <script src="./client-modal.js?v=20261126-driver-price-catalog-v1"></script>
+     <script src="./doctor-exam-modal.js?v=20261204-driver-chairman-no-restrictions-v1"></script>
+diff --git a/frontend/public/demo/styles.css b/frontend/public/demo/styles.css
+index 7c983a7..d052baa 100644
+--- a/frontend/public/demo/styles.css
++++ b/frontend/public/demo/styles.css
+@@ -623,6 +623,12 @@ body[data-page="blanks"] .blanks-page__actions {
+   justify-self: start;
+ }
+ 
++.blank-pack-card__actions {
++  display: flex;
++  flex-wrap: wrap;
++  gap: 8px;
++}
++
+ .blank-split-form .visit-form__actions {
+   flex-wrap: wrap;
+   gap: 8px;
+diff --git a/frontend/tests/admin-only-workspaces.test.mjs b/frontend/tests/admin-only-workspaces.test.mjs
+index 9276f7b..9692824 100644
+--- a/frontend/tests/admin-only-workspaces.test.mjs
++++ b/frontend/tests/admin-only-workspaces.test.mjs
+@@ -55,25 +55,33 @@ test("сотрудники и отчеты доступны только адм
+   }
+ });
+ 
+-test("«Бланки» открыты сотруднику, председателю и админу", () => {
+-  for (const roleCode of ["admin", "chairman", "employee"]) {
++// Учетные записи бывают двух ролей: «Сотрудник» и «Админ». Роли «Председатель» больше нет:
++// председатель комиссии — врач в осмотре, а не учетная запись.
++test("«Бланки» открыты сотруднику и админу", () => {
++  for (const roleCode of ["admin", "employee"]) {
+     assert.equal(allowedFor("canAccessBlanksWorkspace", roleCode), true, roleCode);
+   }
+-  for (const roleCode of ["doctor", "operator", ""]) {
++  for (const roleCode of ["chairman", "doctor", "operator", ""]) {
+     assert.equal(allowedFor("canAccessBlanksWorkspace", roleCode), false, roleCode || "без роли");
+   }
+ });
+ 
+-test("«Шаблоны» и «XML» остаются у админа и председателя", () => {
+-  for (const roleCode of ["admin", "chairman"]) {
+-    assert.equal(allowedFor("canAccessServiceWorkspace", roleCode), true, roleCode);
+-  }
+-  for (const roleCode of ["employee", ""]) {
++test("«Шаблоны» и «XML» — только у админа", () => {
++  assert.equal(allowedFor("canAccessServiceWorkspace", "admin"), true);
++  for (const roleCode of ["employee", "chairman", ""]) {
+     assert.equal(allowedFor("canAccessServiceWorkspace", roleCode), false, roleCode || "без роли");
+   }
+   assert.match(appSource, /const SERVICE_WORKSPACE_PAGES = \["templates", "xml"\];/);
+ });
+ 
++test("ни один раздел и ни одна кнопка не открываются по роли «Председатель»", () => {
++  assert.doesNotMatch(appSource, /roleCode\)?\s*===\s*"chairman"|\[[^\]]*"chairman"[^\]]*\]\.includes\(appState\.auth\.roleCode\)/);
++  assert.doesNotMatch(appSource, /role\?\.code !== "chairman"/);
++  assert.doesNotMatch(appSource, /chairman123|OFFLINE_CHAIRMAN_SESSION/);
++  const renderEmployeePage = extractFunction("renderEmployeePage");
++  assert.match(renderEmployeePage, /const canEndAllSessions = appState\.auth\.roleCode === "admin";/);
++});
++
+ test("сотрудник — врач и оператор в одной учетной записи: бланки, касса и график работы", () => {
+   // Бланки были у врача, касса — у оператора, график видели оба.
+   for (const name of ["canAccessBlanksWorkspace", "canAccessCashWorkspace", "canViewWorkSchedule"]) {
+diff --git a/frontend/tests/blank-pack-delete.test.mjs b/frontend/tests/blank-pack-delete.test.mjs
+new file mode 100644
+index 0000000..6bf79b3
+--- /dev/null
++++ b/frontend/tests/blank-pack-delete.test.mjs
+@@ -0,0 +1,372 @@
++import assert from "node:assert/strict";
++import { readFileSync } from "node:fs";
++import test from "node:test";
++import vm from "node:vm";
++
++// Пачку можно удалить на вкладке «Пачки»: её свободные номера возвращаются в «Без пачки».
++// Окно печати, в котором была выбрана удалённая пачка, перечитывает пачки и просит выбрать заново.
++
++const pageSource = readFileSync(new URL("../public/demo/blanks-page.js", import.meta.url), "utf8");
++const appSource = readFileSync(new URL("../public/demo/app.js", import.meta.url), "utf8");
++const between = (start, end) => {
++  const from = appSource.indexOf(start);
++  const to = appSource.indexOf(end, from);
++  assert.ok(from >= 0 && to > from, `Нет фрагмента ${start} … ${end}`);
++  return appSource.slice(from, to);
++};
++const escapeHtml = (value) => String(value ?? "")
++  .replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;");
++const normalize = (value) => String(value || "").trim();
++const DELETED = "Этой пачки больше нет: её удалили. Выберите свою пачку или «Без пачки» заново";
++const deletedPackError = () => Object.assign(new Error(DELETED), { status: 409 });
++
++function packedBatch() {
++  return {
++    id: 7, blank_type: "driver", series: "41", number_from: 1, number_to: 30, number_width: 6, quantity: 30,
++    parts: [
++      { id: 71, part_no: 1, name: "Иванова", number_from: 1, number_to: 10, free_count: 0, issued_count: 10 },
++      { id: 72, part_no: 2, name: null, number_from: 11, number_to: 20, free_count: 9, issued_count: 1 },
++    ],
++    unassigned_ranges: [{ number_from: 21, number_to: 30, free_count: 10 }],
++    next_part_no: 3,
++  };
++}
++
++function element(value = "") {
++  return {
++    value, disabled: false, hidden: true, textContent: "", innerHTML: "", handlers: {}, dataset: {},
++    addEventListener(event, handler) { this.handlers[event] = handler; },
++    focus() {}, select() {}, replaceChildren() { this.textContent = ""; },
++  };
++}
++
++function page({ batches = [packedBatch()], request = async () => [] } = {}) {
++  const elements = new Map();
++  const error = element(), cancel = element(), submit = element();
++  const form = element();
++  form.querySelector = (selector) => ({ "[data-pack-delete-error]": error, "[data-pack-delete-cancel]": cancel })[selector];
++  form.querySelectorAll = () => [cancel, submit];
++  const deleteButtons = batches.flatMap((batch) => (batch.parts || []).map((part) => {
++    const button = element();
++    button.dataset = { blankPackDelete: String(part.id), blankPackBatch: String(batch.id) };
++    return button;
++  }));
++  const document = {
++    getElementById: (id) => elements.get(id),
++    querySelector: () => null,
++    querySelectorAll: (selector) => ({ "[data-blank-pack-delete]": deleteButtons })[selector] || [],
++  };
++  const calls = [], messages = [], modals = [];
++  let closes = 0;
++  const window = {
++    appState: { page: "blanks", blanksTab: "packs" },
++    data: { blanksLoaded: true, blanksBatches: batches, blanksTypes: [{ code: "driver", name: "Водительская" }] },
++    escapeHtml,
++    apiRequest: async (url, options) => { calls.push({ url, options }); return request(url, options); },
++    openActionModal: (title, html) => {
++      modals.push({ title, html });
++      if (html.includes('id="blankPackDeleteForm"')) elements.set("blankPackDeleteForm", form);
++    },
++    closeActionModal: () => { closes++; elements.clear(); },
++    showToast: (text) => messages.push(text),
++  };
++  vm.runInNewContext(pageSource, { window, document, URLSearchParams, Date });
++  window.bindBlanksHandlers();
++  return {
++    window, calls, messages, modals, deleteButtons, error, cancel, submit, closes: () => closes,
++    confirm: () => form.handlers.submit({ preventDefault() {} }),
++  };
++}
++
++test("у каждой пачки на вкладке «Пачки» есть кнопка «Удалить пачку», у «Без пачки» её нет", () => {
++  const html = page().window.renderBlanksPage();
++  assert.match(html, /data-blank-pack-delete="71" data-blank-pack-batch="7">Удалить пачку</);
++  assert.match(html, /data-blank-pack-delete="72" data-blank-pack-batch="7">Удалить пачку</);
++  assert.equal(html.match(/data-blank-pack-delete=/g).length, 2);
++  assert.match(html, /Ненужную пачку можно удалить: её свободные номера вернутся в «Без пачки»/);
++});
++
++test("удаление спрашивает подтверждение и объясняет, куда денутся номера", () => {
++  const h = page();
++  h.deleteButtons[1].handlers.click();
++  assert.equal(h.calls.length, 0, "без подтверждения ничего не удаляется");
++  assert.equal(h.modals[0].title, "Удалить пачку");
++  assert.match(h.modals[0].html, /<strong>Пачка 2<\/strong> · Водительская · 41000011–41000020/);
++  assert.match(h.modals[0].html, /Свободно: <strong>9<\/strong> · Выдано: 1/);
++  assert.match(h.modals[0].html, /Свободные номера пачки \(9\) вернутся в «Без пачки»/);
++  assert.match(h.modals[0].html, /история выдачи и документы не изменятся/);
++  h.cancel.handlers.click();
++  assert.equal(h.closes(), 1);
++  assert.equal(h.calls.length, 0);
++});
++
++test("подтверждённое удаление уходит одним запросом, окно закрывается и пачки перечитываются", async () => {
++  let finish;
++  const h = page({ request: (url, options) => options?.method === "DELETE" ? new Promise((resolve) => { finish = resolve; }) : [] });
++  h.deleteButtons[1].handlers.click();
++  const pending = h.confirm();
++  await h.confirm();
++  assert.equal(h.calls.length, 1);
++  assert.equal(h.calls[0].url, "/blanks/batches/7/parts/72");
++  assert.equal(h.calls[0].options.method, "DELETE");
++  assert.equal(h.submit.disabled, true);
++
++  finish({ id: 72, batch_id: 7, part_no: 2, name: null, free_count: 9, issued_count: 1 });
++  await pending;
++  assert.equal(h.closes(), 1);
++  assert.equal(h.messages.at(-1), "Пачка 2 удалена: свободные номера (9) вернулись в «Без пачки»");
++  assert.ok(h.calls.some((call) => call.url.startsWith("/blanks/batches?")), "пачки загружены заново");
++});
++
++test("закончившуюся пачку удаляют без возврата номеров", async () => {
++  const h = page({ request: async (url, options) => options?.method === "DELETE"
++    ? { id: 71, batch_id: 7, part_no: 1, name: "Иванова", free_count: 0, issued_count: 10 }
++    : [] });
++  h.deleteButtons[0].handlers.click();
++  assert.match(h.modals[0].html, /Пачка 1 «Иванова»/);
++  assert.match(h.modals[0].html, /Свободных номеров в пачке нет/);
++  await h.confirm();
++  assert.equal(h.messages.at(-1), "Пачка 1 «Иванова» удалена");
++});
++
++test("ошибка сервера остаётся в окне удаления, и удалить можно ещё раз", async () => {
++  const h = page({ request: async (url, options) => {
++    if (options?.method === "DELETE") throw Object.assign(new Error("Пачка не найдена. Обновите страницу"), { status: 404 });
++    return [];
++  } });
++  h.deleteButtons[1].handlers.click();
++  await h.confirm();
++  assert.equal(h.closes(), 0);
++  assert.equal(h.error.hidden, false);
++  assert.equal(h.error.textContent, "Пачка не найдена. Обновите страницу");
++  assert.equal(h.submit.disabled, false);
++});
++
++test("новая пачка подписана номером, который даст сервер: номер удалённой не переиспользуется", () => {
++  const batch = packedBatch();
++  batch.parts = [batch.parts[0]];
++  batch.unassigned_ranges = [{ number_from: 11, number_to: 30, free_count: 19 }];
++  const elements = new Map();
++  const select = element("7"), count = element("1"), rangesHost = element(), preview = element(), splitError = element(), cancel = element();
++  const form = element();
++  form.elements = { batch_id: select, pack_count: count };
++  form.querySelector = (selector) => ({ "[data-split-ranges]": rangesHost, "[data-split-preview]": preview, "[data-split-error]": splitError, "[data-split-cancel]": cancel })[selector];
++  form.querySelectorAll = () => [select, count, cancel];
++  const launch = element();
++  launch.dataset = { blankSplit: "7" };
++  const window = {
++    appState: { page: "blanks", blanksTab: "batches" },
++    data: { blanksLoaded: true, blanksBatches: [batch], blanksTypes: [{ code: "driver", name: "Водительская" }] },
++    escapeHtml,
++    apiRequest: async () => [],
++    openActionModal: () => { elements.set("blankBatchSplitForm", form); },
++    closeActionModal() {},
++    showToast() {},
++  };
++  const document = {
++    getElementById: (id) => elements.get(id),
++    querySelector: () => null,
++    querySelectorAll: (selector) => selector === "[data-blank-split]" ? [launch] : [],
++  };
++  vm.runInNewContext(pageSource, { window, document, URLSearchParams, Date });
++  window.bindBlanksHandlers();
++  launch.handlers.click();
++  assert.match(rangesHost.innerHTML, /<legend>Пачка 3<\/legend>/);
++  assert.match(preview.textContent, /^Количество пачек: 1\nПачка 3: 41000011–41000030$/);
++
++  // Старый сервер без next_part_no: номер после последней пачки, как раньше.
++  delete batch.next_part_no;
++  launch.handlers.click();
++  assert.match(rangesHost.innerHTML, /<legend>Пачка 2<\/legend>/);
++});
++
++// Окно печати водительской справки: выбрана пачка 12, её удаляют, пока окно открыто.
++function driverWindow({ remainingParts }) {
++  const calls = [], messages = [], nodes = new Map();
++  let html = "";
++  let deleted = false;
++  const parts = [
++    { id: 12, part_no: 1, number_from: 501, number_to: 1000, free_count: 499, issued_count: 1 },
++    { id: 13, part_no: 2, number_from: 1001, number_to: 1500, free_count: 500, issued_count: 0 },
++  ];
++  const batch = () => ({
++    id: 7, series: "41", number_width: 6,
++    parts: deleted ? parts.filter((part) => remainingParts.includes(part.id)) : parts,
++    unassigned_free_count: deleted ? 499 : 0,
++  });
++  const context = vm.createContext({
++    URLSearchParams, console,
++    window: { localStorage: { getItem: () => "12", setItem() {}, removeItem() {} } },
++    document: { getElementById: (id) => nodes.get(id), querySelectorAll: () => [] },
++    appState: { auth: { userId: 5 } },
++    data: { documentTemplatesLoaded: true },
++    BLANK_TYPE_DRIVER_MEDICAL_CERTIFICATE: "driver_medical_certificate",
++    BLANK_TYPE_LMK_MEDICAL_CERTIFICATE: "lmk_medical_certificate",
++    BLANK_TYPE_GIMS_MEDICAL_CERTIFICATE: "gims_medical_certificate",
++    CERTIFICATE_PRINT_SERIES_OPTIONS: [], CERTIFICATE_PRINT_SERIES_OPTION_SET: new Set(),
++    ensureVisitsStore() {}, syncVisitToBackend: async () => {},
++    getSelectedClient: () => ({ id: 10, fullName: "Тестовый пациент" }),
++    getSelectedJournalVisitForClient: () => ({ backendId: 100, centerId: 3 }),
++    normalizeBlankSeries: normalize, getBlankSeriesMatchKey: (v) => normalize(v).toLowerCase(),
++    getDriverPrintCertificateType: () => "", pickDocumentTemplate: () => ({ id: 1 }),
++    resolveCenterIdForVisit: async () => 3, getCenterNameForContext: () => "Мед-Авто",
++    resolveDriverPrintBlankType: () => "driver_medical_certificate",
++    getStoredDriverPrintSeries: () => "41", setStoredDriverPrintSeries() {},
++    isCertificatePrintSeries: () => false, isNumberedCertificatePrintType: () => false,
++    isPreenteredBlankSeries: () => false, isPreenteredBlankFlow: () => false,
++    canAutoCreateChairmanBlankSeries: () => false,
++    resolveNumberedCertificateLookupSeries: normalize,
++    getNumberedCertificateDisplaySeries: normalize,
++    getCertificatePrintTypeLabel: (type) => `Справка ${type}`,
++    escapeHtml,
++    renderPrintCenterContext: (name) => `<strong>${name}</strong>`,
++    humanizeApiError: (error) => error.message,
++    showToast: (message) => messages.push(message),
++    apiRequest: async (path) => {
++      calls.push(path);
++      const url = new URL(path, "http://test");
++      if (url.pathname === "/blanks/series") return [{ series: "41", free_count: 999 }];
++      if (url.pathname === "/blanks/batches") return [batch()];
++      if (["/blanks/forms/next", "/blanks/forms/exact"].includes(url.pathname)) {
++        if (deleted && url.searchParams.get("batch_part_id") === "12") throw deletedPackError();
++        return { id: 501, series: "41", full_number: "41000501", status: "free" };
++      }
++      throw new Error(`Unexpected request ${path}`);
++    },
++    openActionModal(_title, content) {
++      html = content;
++      nodes.clear();
++      for (const [, attrs] of content.matchAll(/<(?:input|button|select)\b([^>]*)>/g)) {
++        const id = attrs.match(/\bid="([^"]+)"/)?.[1];
++        if (!id) continue;
++        nodes.set(id, {
++          value: attrs.match(/\bvalue="([^"]*)"/)?.[1] ?? "",
++          disabled: /\bdisabled\b/.test(attrs),
++          handlers: {},
++          addEventListener(event, handler) { this.handlers[event] = handler; },
++        });
++      }
++    },
++  });
++  vm.runInContext([
++    between("function isStrictDriverBlankSeries(", "function buildServiceSeriesAbbreviation("),
++    between("function getDriverPrintSeriesPickerOptions(", "function closeDriverPrintSeriesPicker("),
++    between("function getDriverPrintBlankParts(", "function renderDriverPrintResultPrompt("),
++    between("function getBlankBatchPartStorageKey(", "function renderDocumentHistory("),
++  ].join("\n"), context);
++  const click = (id) => nodes.get(id).handlers.click();
++  const type = (value) => {
++    const input = nodes.get("driverBlankNumber");
++    input.value = value;
++    input.handlers.input({ target: input });
++  };
++  const requests = (pathname) => calls.filter((path) => new URL(path, "http://test").pathname === pathname);
++  return { context, messages, html: () => html, click, type, requests, deletePack: () => { deleted = true; } };
++}
++
++test("окно печати: удалённую пачку перечитывают и просят выбрать пачку или «Без пачки» заново", async () => {
++  for (const button of ["driverFindBlank", "driverPickManualNumber"]) {
++    const w = driverWindow({ remainingParts: [13] });
++    await w.context.openDriverPrintFlow();
++    assert.match(w.html(), /<option value="12" selected>/);
++    w.deletePack();
++    if (button === "driverPickManualNumber") w.type("000700");
++    const batchLoads = w.requests("/blanks/batches").length;
++    await w.click(button);
++    assert.equal(w.requests("/blanks/batches").length, batchLoads + 1, "пачки перечитаны");
++    assert.match(w.html(), /driver-print-classic__error">Выбранную пачку удалили в разделе «Бланки»\. Выберите свою пачку или «Без пачки» заново\./);
++    assert.doesNotMatch(w.html(), /<option value="12"/);
++    assert.match(w.html(), /<option value="" selected>Выберите свою пачку<\/option>/);
++    assert.match(w.html(), /<option value="13" >Пачка 2: 001001–001500/);
++    assert.match(w.html(), /<option value="outside" >Без пачки: номера, не вошедшие в пачки · свободно 499/);
++  }
++});
++
++test("окно печати: после удаления единственной пачки номер подбирается без пачки", async () => {
++  const w = driverWindow({ remainingParts: [] });
++  await w.context.openDriverPrintFlow();
++  w.deletePack();
++  await w.click("driverFindBlank");
++  assert.match(w.html(), /Выбранную пачку удалили в разделе «Бланки»\. Других пачек у этой серии нет: подберите номер ещё раз\./);
++  assert.match(w.html(), /Пачек для этой серии нет/);
++
++  await w.click("driverFindBlank");
++  const retry = new URL(w.requests("/blanks/forms/next").at(-1), "http://test");
++  assert.equal(retry.searchParams.has("batch_part_id"), false);
++  assert.doesNotMatch(w.html(), /driver-print-classic__error/);
++});
++
++test("ответ 409 по другой причине не считается удалённой пачкой", () => {
++  const { isDeletedBlankPartError } = new Function(
++    `${between("function isDeletedBlankPartError(", "async function reloadDriverFlowBatchPartsAfterDelete(")}\nreturn { isDeletedBlankPartError };`,
++  )();
++  assert.equal(isDeletedBlankPartError(deletedPackError()), true);
++  assert.equal(isDeletedBlankPartError(Object.assign(new Error("Похожая запись уже есть"), { status: 409 })), false);
++  assert.equal(isDeletedBlankPartError(Object.assign(new Error(DELETED), { status: 404 })), false);
++  assert.equal(isDeletedBlankPartError(null), false);
++});
++
++test("окно председателя: при удалённой пачке выбор номера сбрасывается и пачки перечитываются", async () => {
++  const selectedPrintBlanks = new Map([["41", { id: 55, series: "41", full_number: "41000501", status: "free" }]]);
++  const reloads = [], messages = [];
++  const context = vm.createContext({
++    certificateTemplateMenu: true,
++    chairmanPrintBlankState: { blanks: selectedPrintBlanks, selectedSeries: "41", blankPicking: false },
++    chairmanNumberInput: { value: "000700", readOnly: false },
++    selectedPrintBlanks,
++    chairmanManualDrafts: new Set(["41"]),
++    normalizeBlankSeries: normalize,
++    getChairmanBatchState: async () => ({ selectedSeries: "41", batchParts: [{ id: 12 }], batchPartId: 12 }),
++    getDriverFlowBatchPartId: (state) => state.batchPartId,
++    pickManualDriverBlank: async () => { throw deletedPackError(); },
++    reloadChairmanBatchPartsAfterDelete: async (series) => { reloads.push(series); return "Выбранную пачку удалили в разделе «Бланки»."; },
++    setChairmanBlankBusy() {},
++    showToast: (message) => messages.push(message),
++    humanizeApiError: (error) => error.message,
++    actionModalContent: { querySelector: () => null },
++  });
++  vm.runInContext([
++    between("function isDeletedBlankPartError(", "async function reloadDriverFlowBatchPartsAfterDelete("),
++    between("function getDriverPrintBlankParts(", "function normalizeDriverPrintBlank("),
++    between("const pickManualChairmanBlank = async", 'actionModalContent?.querySelector("[data-chairman-manual-blank]")'),
++    "this.pickManual = pickManualChairmanBlank;",
++  ].join("\n"), context);
++  await context.pickManual();
++  assert.deepEqual(reloads, ["41"]);
++  assert.deepEqual(messages, ["Выбранную пачку удалили в разделе «Бланки»."]);
++  assert.equal(selectedPrintBlanks.has("41"), false);
++});
++
++test("окно председателя (ЛМК): номер из удалённой пачки не выбирается, пачки перечитываются", async () => {
++  const input = { value: "66483001" };
++  const selectedPrintBlanks = new Map();
++  const reloads = [];
++  const context = vm.createContext({
++    document: { getElementById: () => input },
++    client: { id: 7 },
++    visit: { id: "encounter-8", backendId: 8 },
++    selectedPrintBlanks,
++    chairmanPrintBlankState: { blanks: selectedPrintBlanks, selectedSeries: "ЛМК" },
++    chairmanBlankNumberEdited: true,
++    chairmanManualDrafts: new Set(),
++    getChairmanBatchState: async () => ({ selectedSeries: "ЛМК", batchParts: [{ id: 12 }], batchPartId: 12 }),
++    getDriverFlowBatchPartId: (state) => state.batchPartId,
++    setChairmanBlankBusy() {},
++    normalizeBlankSeries: normalize,
++    formatApiDate: (value) => value,
++    pickManualDriverBlank: async () => { throw deletedPackError(); },
++    reloadChairmanBatchPartsAfterDelete: async (series) => {
++      reloads.push(series);
++      return "Выбранную пачку удалили в разделе «Бланки». Выберите свою пачку заново.";
++    },
++  });
++  vm.runInContext([
++    between("function isDeletedBlankPartError(", "async function reloadDriverFlowBatchPartsAfterDelete("),
++    between("function getDriverPrintBlankParts(", "function normalizeDriverPrintBlank("),
++    between("const resolveChairmanPrintBlank = async", "chairmanPrintBlankState.resolveBlank = resolveChairmanPrintBlank"),
++    "this.resolveBlank = resolveChairmanPrintBlank;",
++  ].join("\n"), context);
++  await assert.rejects(context.resolveBlank("ЛМК"), /^Error: Выбранную пачку удалили в разделе «Бланки»\. Выберите свою пачку заново\.$/);
++  assert.deepEqual(reloads, ["ЛМК"]);
++  assert.equal(selectedPrintBlanks.has("ЛМК"), false);
++});
+diff --git a/frontend/tests/chairman-lmk-manual-number.test.mjs b/frontend/tests/chairman-lmk-manual-number.test.mjs
+index 1ca70dd..85ee7d9 100644
+--- a/frontend/tests/chairman-lmk-manual-number.test.mjs
++++ b/frontend/tests/chairman-lmk-manual-number.test.mjs
+@@ -45,6 +45,7 @@ function createResolver({ number = "66483001", cachedBlank, pick } = {}) {
+   });
+   context.getChairmanBatchState = async () => context.batchState;
+   vm.runInContext(sourceBetween("function getDriverPrintBlankParts(", "function normalizeDriverPrintBlank("), context);
++  vm.runInContext(sourceBetween("function isDeletedBlankPartError(", "async function reloadDriverFlowBatchPartsAfterDelete("), context);
+   vm.runInContext(sourceBetween(
+     "const resolveChairmanPrintBlank = async",
+     "chairmanPrintBlankState.resolveBlank = resolveChairmanPrintBlank",
+diff --git a/frontend/tests/print-window-manual-blank-number.test.mjs b/frontend/tests/print-window-manual-blank-number.test.mjs
+index 44394b3..777b05e 100644
+--- a/frontend/tests/print-window-manual-blank-number.test.mjs
++++ b/frontend/tests/print-window-manual-blank-number.test.mjs
+@@ -111,6 +111,16 @@ test("в окне печати нет полей «Серия, номер, да
+   }
+ });
+ 
++test("в окне печати остаётся кнопка «Печать дубликата»", async () => {
++  // Кнопка пока без действия, но клиника попросила оставить её на месте (декабрь 2026).
++  const w = driverWindow();
++  await w.context.openDriverPrintFlow();
++  assert.match(
++    w.html(),
++    /<button type="button" class="driver-print-classic__button driver-print-classic__button--duplicate" disabled>Печать дубликата<\/button>/,
++  );
++});
++
+ test("«Найти номер» проверяет вписанный вручную номер и не заменяет его первым свободным", async () => {
+   const w = driverWindow();
+   await w.context.openDriverPrintFlow();
+diff --git a/frontend/tests/staff-center-pinning.test.mjs b/frontend/tests/staff-center-pinning.test.mjs
+index de1e97e..1870b44 100644
+--- a/frontend/tests/staff-center-pinning.test.mjs
++++ b/frontend/tests/staff-center-pinning.test.mjs
+@@ -104,8 +104,6 @@ function loginWith(response, { centerFilter = CENTERS[0] } = {}) {
+     "apiRequest",
+     "persistDemoState",
+     "switchWorkspaceCenter",
+-    "OFFLINE_CHAIRMAN_SESSION",
+-    "isBackendUnreachableError",
+     [...SCOPE_FUNCTIONS, "loginDemoStaff"].map(extractFunction).join("\n") + "\nreturn loginDemoStaff;",
+   )(
+     appState,
+@@ -116,8 +114,6 @@ function loginWith(response, { centerFilter = CENTERS[0] } = {}) {
+       switched.push({ name, options });
+       appState.centerFilter = name;
+     },
+-    {},
+-    () => false,
+   );
+   return { appState, switched, login: () => run("login", "password") };
+ }
+-- 
+2.43.0
+
