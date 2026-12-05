@@ -1,0 +1,1672 @@
+From 0a4e2a2c02b8cf6f9457d960b99801c6ca66c6e3 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 5 Dec 2026 17:38:33 +0000
+Subject: [PATCH] =?UTF-8?q?=C2=AB=D0=9F=D0=B5=D1=87=D0=B0=D1=82=D1=8C=20?=
+ =?UTF-8?q?=D0=B4=D1=83=D0=B1=D0=BB=D0=B8=D0=BA=D0=B0=D1=82=D0=B0=C2=BB=20?=
+ =?UTF-8?q?=D1=81=D0=BF=D1=80=D0=B0=D0=B2=D0=BA=D0=B8=20=D0=92=D0=A3:=20?=
+ =?UTF-8?q?=D0=BD=D0=BE=D0=B2=D1=8B=D0=B9=20=D0=B1=D0=BB=D0=B0=D0=BD=D0=BA?=
+ =?UTF-8?q?=20=D1=81=D0=BE=20=D1=81=D1=81=D1=8B=D0=BB=D0=BA=D0=BE=D0=B9=20?=
+ =?UTF-8?q?=D0=BD=D0=B0=20=D0=BF=D0=B5=D1=80=D0=B2=D0=BE=D0=BD=D0=B0=D1=87?=
+ =?UTF-8?q?=D0=B0=D0=BB=D1=8C=D0=BD=D1=8B=D0=B9?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+- Кнопка «Печать дубликата» в окне печати водительской справки работает
+  (раньше была всегда выключена). Дубликат печатают в обращении, где
+  справку выдали: «Найти номер» берёт свободный номер из пачки оператора,
+  «Печать дубликата» печатает на нём лицевую сторону, после проверки
+  листа «Печатать оборот» — оборот на том же номере. Рядом с кнопкой
+  видно номер и дату выдачи первоначального бланка (по Москве).
+- Новый бланк выдаётся со ссылкой на первоначальный (blank_forms.
+  duplicate_of_form_id, миграция 20261205_0036); первоначальный бланк
+  остаётся выданным. Второй дубликат ссылается на тот же первоначальный.
+  Ссылка действует, пока первоначальный бланк выдан этому обращению;
+  «Освободить номер» её снимает.
+- XML МИАЦ дубликата: isDuplicated=true, duplicateId — серия и номер
+  первоначального бланка в том же виде, что id.
+- «История выдачи» и «Номера бланков»: под документом дубликата —
+  «Дубликат бланка N от дата».
+- Сервер не выдаёт дубликат на самом первоначальном бланке, на номере,
+  выданном обычной справкой, с первоначальным бланком чужого обращения
+  или уже освобождённым. Новый запрос окна: GET /blanks/forms/
+  duplicate-original (обращение и медцентр окна).
+- Слово «Дубликат» ставят штампом: шаблоны ВУ не менялись, копии
+  шаблонов у медцентров остаются в работе.
+- Токены кэша app.js, blanks-page.js и styles.css подняты.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01M4xgPc6HeuoSKUWPXKvize
+---
+ AGENTS.md                                     |   2 +
+ backend/app/api/v1/routes/blanks.py           |  36 ++
+ backend/app/api/v1/routes/documents.py        |   2 +
+ backend/app/models/blank_form.py              |   8 +
+ backend/app/schemas/blank_form.py             |   5 +
+ backend/app/schemas/document_generation.py    |   3 +
+ backend/app/services/blank_forms.py           | 157 +++++-
+ backend/app/services/document_generator.py    |  18 +-
+ ...261205_0036_add_blank_form_duplicate_of.py |  54 ++
+ backend/tests/test_blank_duplicates.py        | 486 ++++++++++++++++++
+ frontend/public/demo/app.js                   |  93 +++-
+ frontend/public/demo/blanks-page.js           |  11 +-
+ frontend/public/demo/index.html               |   6 +-
+ frontend/public/demo/styles.css               |  26 +
+ frontend/tests/blank-pack-delete.test.mjs     |   2 +
+ frontend/tests/blanks-history.test.mjs        |  35 +-
+ .../tests/driver-no-series-packs.test.mjs     |   2 +
+ .../print-window-manual-blank-number.test.mjs | 145 +++++-
+ 18 files changed, 1047 insertions(+), 44 deletions(-)
+ create mode 100644 backend/migrations/versions/20261205_0036_add_blank_form_duplicate_of.py
+ create mode 100644 backend/tests/test_blank_duplicates.py
+
+diff --git a/AGENTS.md b/AGENTS.md
+index 81dddeb..2a98d97 100644
+--- a/AGENTS.md
++++ b/AGENTS.md
+@@ -153,6 +153,8 @@ The core business feature. Entry point: `app/services/document_generator.py::gen
+ 
+ **Blank forms** (`app/services/blank_forms.py`): numbered medical certificate blanks issued from center-specific ranges. Once issued for a document, the same blank is reused if the document is regenerated. A batch can be split into packs (`blank_batch_parts`), one per operator; numbers outside every pack are taken as «Без пачки». Deleting a pack only sets `deleted_at`: its numbers become «Без пачки» but keep `batch_part_id`, so auto-pick (`_skip_used_numbers`) still follows each pack's own order, and a deleted pack's `part_no` is never reused (`next_part_numbers`). A print window that still names a deleted pack gets 409 and reloads its pack list.
+ 
++**Duplicate driver certificates** («Печать дубликата» in the ВУ print window): a lost certificate is printed again in the encounter where it was issued, front and back as usual, on a new free blank the operator finds with «Найти номер». `issue_specific_blank(duplicate_of_form_id=…)` links the new blank to the first blank of the chain (`blank_forms.duplicate_of_form_id`, so a second duplicate also points at the original); the original stays issued. The link counts only while the original is still issued to the same encounter (`duplicate_original_of`), and releasing the duplicate's number clears it. The duplicate's MIAC XML carries `isDuplicated=true` and the original's `full_number` in `duplicateId`, and the blanks history shows «Дубликат бланка N от date». The word «Дубликат» is stamped on the sheet by hand: the ВУ templates have no field for it, and adding a spec field would retire every customer copy of the template. `backend/tests/test_blank_duplicates.py` covers the rules.
++
+ **Generated files** are recorded in `generated_documents` table and stored on disk. Contract templates go into `storage/generated/contracts/`.
+ 
+ **One file for the templates page and for printing.** The customer edits templates by downloading them on the «Шаблоны» page and uploading a copy, which lands in the folder of the current center, `DOCUMENT_TEMPLATE_OVERRIDES_DIR/center-<centers.id>/`, and overrides the bundled file for that center only. `template_catalog.resolve_template_file(template, center_id)` picks that copy first, and both the download route and `generate_document()` (center from `encounter.center_id`; clients have no center, so a print without an encounter takes the bundled file) go through it — never read `DocumentTemplate.file_path` directly, it is only a cached fallback, and it always holds the bundled path: the catalog row is shared by all centers, so upload/reset must not rewrite it. The template routes (`/templates`, `/file`, `/replace`, `/reset`, `/refresh`) take `center_id`; a non-admin can only name one of their own centers, main or extra (`User.work_centers`; 403 otherwise; without `center_id` the main one is used), an admin must name one for `replace`/`reset`, and the frontend passes `resolveWorkspaceCenterId()` and reloads the list in `switchWorkspaceCenter()`. Each center's folder lives on its own: a copy, an upload, a reset and `retire_outdated_template_overrides()` never touch another center's folder. Before the split all centers shared the flat storage root; at startup `split_shared_template_overrides()` (called from `init_db` after the centers are seeded) copies every such file into every center's folder and moves the originals to `_shared-before-split/`, which nothing reads. A center without a folder prints the bundled templates, so a new center needs no setup. Free-layout XLS templates (`NEW_XLS_TEMPLATE_SPECS`, `LEGACY_XLS_TEMPLATE_SPECS`) are printed by copying the file and patching bytes in place; never re-save a generated free-layout file through `xlutils`/`xlwt`, which drops the print area, orientation, margins, scale and headers the customer set. Legacy specs compute field values on the bundled file, whose `source_cell`s the fill code writes, and only patch them into the customer's copy by marker: in a re-laid-out copy those cells can sit inside a merge (xlutils skips it and the values workbook breaks) or carry a General format (dates print as serial numbers). So when a bundled legacy template changes layout, move its `source_cell`s and the fill coordinates with it. When a spec gains a field, customer copies without its marker are renamed to `*.retired-<timestamp>` in every center folder at startup (`retire_outdated_template_overrides()`) instead of being swapped for the bundled file at print time. When a spec loses a field, move its cells to `retired_cells` and keep them in `dynamic_cells`: the hidden markers of the other fields are numbered by their position in `dynamic_cells`, so removing an entry breaks every customer copy. A retired cell may lack its marker in an upload, and printing clears the marker wherever an old copy still has it.
+diff --git a/backend/app/api/v1/routes/blanks.py b/backend/app/api/v1/routes/blanks.py
+index 5df57cf..e14d5d8 100644
+--- a/backend/app/api/v1/routes/blanks.py
++++ b/backend/app/api/v1/routes/blanks.py
+@@ -5,6 +5,7 @@ from app.api.v1.routes.auth import get_current_user
+ from app.db.session import get_db
+ from app.models.blank_form import BlankBatch, BlankForm
+ from app.models.center import Center
++from app.models.encounter import Encounter
+ from app.models.user import User
+ from app.schemas.blank_form import (
+     BlankBatchCreate,
+@@ -44,6 +45,7 @@ from app.services.blank_forms import (
+     create_batch,
+     delete_batch_part,
+     enrich_form_for_read,
++    find_duplicate_original,
+     get_batch_part,
+     get_form_by_printed_number,
+     get_next_free_form,
+@@ -430,6 +432,40 @@ def get_exact_form(
+     return BlankFormRead.model_validate(enrich_form_for_read(db, form))
+ 
+ 
++@router.get("/forms/duplicate-original", response_model=BlankFormRead)
++def get_duplicate_original_form(
++    blank_type: str = Query(...),
++    encounter_id: int = Query(...),
++    center_id: int | None = Query(default=None),
++    db: Session = Depends(get_db),
++    current_user: User = Depends(get_current_user),
++) -> BlankFormRead:
++    """Первоначальный бланк обращения: дубликат утраченной справки ссылается на него.
++
++    center_id — медцентр окна печати; бланки обращения выдаёт только его медцентр.
++    """
++
++    encounter = db.get(Encounter, encounter_id)
++    if encounter is None or encounter.deleted_at is not None:
++        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Обращение не найдено")
++    _check_center_access(current_user, encounter.center_id)
++    if center_id is not None and center_id != encounter.center_id:
++        _check_center_access(current_user, center_id)
++        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Обращение оформлено в другом медцентре")
++    form = find_duplicate_original(
++        db,
++        blank_type=blank_type,
++        client_id=encounter.client_id,
++        encounter_id=encounter.id,
++    )
++    if form is None:
++        raise HTTPException(
++            status_code=status.HTTP_404_NOT_FOUND,
++            detail="В этом обращении справка ещё не выдана: дубликат печатают в обращении, где выдан бланк",
++        )
++    return BlankFormRead.model_validate(enrich_form_for_read(db, form))
++
++
+ @router.post("/forms/{form_id}/manual-pick", response_model=BlankFormRead)
+ def manual_pick_endpoint(
+     form_id: int,
+diff --git a/backend/app/api/v1/routes/documents.py b/backend/app/api/v1/routes/documents.py
+index ec3cb69..35a237d 100644
+--- a/backend/app/api/v1/routes/documents.py
++++ b/backend/app/api/v1/routes/documents.py
+@@ -361,6 +361,7 @@ def generate_document_file(
+             print_variant=payload.print_variant,
+             template_center_id=payload.template_center_id,
+             user_id=current_user.id,
++            duplicate_of_blank_form_id=payload.duplicate_of_blank_form_id,
+         )
+         db.commit()
+         return result
+@@ -393,6 +394,7 @@ def print_document_file(
+             print_variant=payload.print_variant,
+             template_center_id=payload.template_center_id,
+             user_id=current_user.id,
++            duplicate_of_blank_form_id=payload.duplicate_of_blank_form_id,
+         )
+         db.commit()
+         return DocumentPrintResponse(
+diff --git a/backend/app/models/blank_form.py b/backend/app/models/blank_form.py
+index 5e77abc..dd6e347 100644
+--- a/backend/app/models/blank_form.py
++++ b/backend/app/models/blank_form.py
+@@ -125,6 +125,14 @@ class BlankForm(TimestampMixin, Base):
+         ForeignKey("blank_batch_parts.id"), nullable=True, index=True
+     )
+ 
++    # Бланк выдан дубликатом утраченной справки: ссылка на первоначальный бланк того же
++    # обращения. Дубликат печатают на новом номере, первоначальный бланк остаётся выданным;
++    # его серию и номер МИАЦ получает в duplicateId. NULL — обычная выдача. Очистка бланков
++    # удаляет номера одним запросом, поэтому удалённый первоначальный бланк обнуляет ссылку.
++    duplicate_of_form_id: Mapped[int | None] = mapped_column(
++        ForeignKey("blank_forms.id", ondelete="SET NULL"), nullable=True, index=True
++    )
++
+     __table_args__ = (
+         UniqueConstraint(
+             "center_id", "blank_type", "full_number", name="uq_blank_forms_center_type_number"
+diff --git a/backend/app/schemas/blank_form.py b/backend/app/schemas/blank_form.py
+index 2e60262..32dcec4 100644
+--- a/backend/app/schemas/blank_form.py
++++ b/backend/app/schemas/blank_form.py
+@@ -143,6 +143,11 @@ class BlankFormRead(BaseModel):
+     document_label: str | None = None
+     issued_by_name: str | None = None
+ 
++    # Бланк выдан дубликатом: первоначальный бланк обращения, его номер и дата выдачи.
++    duplicate_of_form_id: int | None = None
++    duplicate_of_full_number: str | None = None
++    duplicate_of_issued_at: datetime | None = None
++
+     # Автономер справки на бумаге (ГТО, 095у и др.): в разделе «Бланки» его
+     # показывают отдельно от бланков ВУ, хотя blank_type у него «Водительская».
+     is_paper_certificate: bool = False
+diff --git a/backend/app/schemas/document_generation.py b/backend/app/schemas/document_generation.py
+index e026dba..adb683c 100644
+--- a/backend/app/schemas/document_generation.py
++++ b/backend/app/schemas/document_generation.py
+@@ -12,6 +12,9 @@ class DocumentGenerateRequest(BaseModel):
+     # Не указан — центр обращения. Нужен, когда одному клиенту печатают договор
+     # каждого из его центров («Договор Мед-Авто», «Договор Медилэнд»).
+     template_center_id: int | None = None
++    # Печать дубликата утраченной справки: выданный этому обращению первоначальный
++    # бланк. Дубликат ложится на новый бланк blank_form_id и ссылается на этот.
++    duplicate_of_blank_form_id: int | None = None
+ 
+ 
+ class DocumentGenerateResponse(BaseModel):
+diff --git a/backend/app/services/blank_forms.py b/backend/app/services/blank_forms.py
+index caf4802..dfc0fb7 100644
+--- a/backend/app/services/blank_forms.py
++++ b/backend/app/services/blank_forms.py
+@@ -153,6 +153,10 @@ class BlankIssuanceContextError(BlankServiceError):
+     """Недостаточно контекста для выдачи номерного бланка."""
+ 
+ 
++class BlankDuplicateError(BlankServiceError):
++    """Дубликат не выдать: нет первоначального бланка или новый бланк не подходит."""
++
++
+ def resolve_blank_type_for_series(blank_type: str, series: str | None) -> str:
+     """Correct legacy generic requests for specialized LMK and GIMS series."""
+ 
+@@ -1381,6 +1385,7 @@ def release_form(
+         "encounter_id": form.encounter_id,
+         "generated_document_id": form.generated_document_id,
+         "client_document_id": form.client_document_id,
++        "duplicate_of_form_id": form.duplicate_of_form_id,
+     }
+ 
+     generated_query = select(GeneratedDocument).where(GeneratedDocument.blank_form_id == form.id)
+@@ -1448,6 +1453,8 @@ def release_form(
+     form.cancelled_at = None
+     form.cancelled_by_user_id = None
+     form.cancelled_reason = None
++    # Свободный номер ничьим дубликатом не служит: его выдадут заново.
++    form.duplicate_of_form_id = None
+     db.flush()
+ 
+     write_audit_log(
+@@ -2005,6 +2012,99 @@ def issue_next_blank(
+     return form
+ 
+ 
++def _issued_to_same_encounter(original: BlankForm, form: BlankForm) -> bool:
++    return (
++        original.status == BLANK_STATUS_ISSUED
++        and original.blank_type == form.blank_type
++        and original.client_id == form.client_id
++        and original.encounter_id == form.encounter_id
++    )
++
++
++def _duplicate_root(db: Session, form: BlankForm) -> BlankForm:
++    """Первый бланк цепочки: дубликат дубликата ссылается на тот же первоначальный бланк."""
++
++    seen = {form.id}
++    while form.duplicate_of_form_id is not None and form.duplicate_of_form_id not in seen:
++        original = db.get(BlankForm, form.duplicate_of_form_id)
++        if original is None or not _issued_to_same_encounter(original, form):
++            break
++        seen.add(original.id)
++        form = original
++    return form
++
++
++def find_duplicate_original(
++    db: Session,
++    *,
++    blank_type: str,
++    client_id: int,
++    encounter_id: int,
++) -> BlankForm | None:
++    """Первоначальный бланк, дубликат которого печатают в этом обращении.
++
++    Дубликат печатают в обращении, где справка уже выдана: в нём осмотры и заключение.
++    Берём последний выданный обращению бланк и идём по ссылкам до первого, поэтому и второй
++    дубликат ссылается на первоначальный бланк: его серию и номер МИАЦ ждёт в duplicateId.
++    """
++
++    latest = db.execute(
++        select(BlankForm)
++        .where(
++            BlankForm.blank_type == blank_type,
++            BlankForm.client_id == client_id,
++            BlankForm.encounter_id == encounter_id,
++            BlankForm.status == BLANK_STATUS_ISSUED,
++        )
++        .order_by(BlankForm.issued_at.desc().nulls_last(), BlankForm.id.desc())
++        .limit(1)
++    ).scalar_one_or_none()
++    return _duplicate_root(db, latest) if latest is not None else None
++
++
++def duplicate_original_of(db: Session, form: BlankForm) -> BlankForm | None:
++    """Первоначальный бланк, дубликатом которого выдан этот бланк, или None.
++
++    Ссылка действует, пока первоначальный бланк выдан тому же обращению: освобождённый
++    номер выдадут другому пациенту, и дубликатом его бланк больше не считается.
++    """
++
++    if form.duplicate_of_form_id is None:
++        return None
++    original = db.get(BlankForm, form.duplicate_of_form_id)
++    if original is None or not _issued_to_same_encounter(original, form):
++        return None
++    return original
++
++
++DUPLICATE_NEEDS_NEW_BLANK = "Дубликат печатают на новом бланке. Нажмите «Найти номер», чтобы взять свободный номер."
++
++
++def _duplicate_original_for_issue(
++    db: Session,
++    *,
++    form: BlankForm,
++    original_form_id: int,
++    client_id: int,
++    encounter_id: int,
++) -> BlankForm:
++    original = db.get(BlankForm, original_form_id)
++    if (
++        original is None
++        or original.status != BLANK_STATUS_ISSUED
++        or original.blank_type != form.blank_type
++        or original.client_id != client_id
++        or original.encounter_id != encounter_id
++    ):
++        raise BlankDuplicateError(
++            "Первоначальный бланк не найден среди выданных этому обращению. Откройте окно печати заново."
++        )
++    root = _duplicate_root(db, original)
++    if form.id in {original.id, root.id}:
++        raise BlankDuplicateError(DUPLICATE_NEEDS_NEW_BLANK)
++    return root
++
++
+ def issue_specific_blank(
+     db: Session,
+     *,
+@@ -2017,7 +2117,15 @@ def issue_specific_blank(
+     client_document_id: int | None = None,
+     user_id: int | None = None,
+     allow_reuse: bool = False,
++    duplicate_of_form_id: int | None = None,
+ ) -> BlankForm:
++    """Выдаёт выбранный оператором номер.
++
++    duplicate_of_form_id — печать дубликата: выданный этому обращению первоначальный бланк.
++    Новый бланк получает ссылку на первый бланк цепочки дубликатов. Сторона того же
++    дубликата (оборот после лицевой) снова берёт уже выданный ему номер.
++    """
++
+     if center_id is None:
+         raise BlankIssuanceContextError(
+             "Нельзя выдать номерной бланк без center_id. Сформируйте документ в контексте обращения."
+@@ -2045,12 +2153,26 @@ def issue_specific_blank(
+     batch = db.get(BlankBatch, form.batch_id)
+     if batch is None or batch.deleted_at is not None:
+         raise BlankServiceError("Партия выбранного бланка недоступна")
++    original = (
++        _duplicate_original_for_issue(
++            db,
++            form=form,
++            original_form_id=duplicate_of_form_id,
++            client_id=client_id,
++            encounter_id=encounter_id,
++        )
++        if duplicate_of_form_id is not None
++        else None
++    )
+     if (
+         allow_reuse
+         and form.status == BLANK_STATUS_ISSUED
+         and form.client_id == client_id
+         and form.encounter_id == encounter_id
+     ):
++        # Обычной справкой выданный номер задним числом дубликатом не становится.
++        if original is not None and form.duplicate_of_form_id != original.id:
++            raise BlankDuplicateError(DUPLICATE_NEEDS_NEW_BLANK)
+         return form
+     if form.status != BLANK_STATUS_FREE:
+         raise BlankServiceError("Выбранный бланк уже занят. Найдите следующий свободный номер.")
+@@ -2062,8 +2184,23 @@ def issue_specific_blank(
+     form.client_document_id = client_document_id
+     form.issued_at = datetime.utcnow()
+     form.issued_by_user_id = user_id
++    form.duplicate_of_form_id = original.id if original is not None else None
+     db.flush()
+ 
++    payload_json = {
++        "blank_type": form.blank_type,
++        "full_number": form.full_number,
++        "batch_id": form.batch_id,
++        "batch_part_id": form.batch_part_id,
++        "client_id": client_id,
++        "encounter_id": encounter_id,
++        "generated_document_id": generated_document_id,
++        "client_document_id": client_document_id,
++        "mode": "specific",
++    }
++    if original is not None:
++        payload_json["duplicate_of_form_id"] = original.id
++        payload_json["duplicate_of_full_number"] = original.full_number
+     write_audit_log(
+         db,
+         entity_type="blank_form",
+@@ -2071,17 +2208,7 @@ def issue_specific_blank(
+         action="issue",
+         user_id=user_id or 1,
+         center_id=form.center_id,
+-        payload_json={
+-            "blank_type": form.blank_type,
+-            "full_number": form.full_number,
+-            "batch_id": form.batch_id,
+-            "batch_part_id": form.batch_part_id,
+-            "client_id": client_id,
+-            "encounter_id": encounter_id,
+-            "generated_document_id": generated_document_id,
+-            "client_document_id": client_document_id,
+-            "mode": "specific",
+-        },
++        payload_json=payload_json,
+     )
+     return form
+ 
+@@ -2252,8 +2379,16 @@ def enrich_form_for_read(
+         "client_full_name": None,
+         "document_label": None,
+         "issued_by_name": None,
++        "duplicate_of_form_id": None,
++        "duplicate_of_full_number": None,
++        "duplicate_of_issued_at": None,
+         "is_paper_certificate": False,
+     }
++    original = duplicate_original_of(db, form)
++    if original is not None:
++        payload["duplicate_of_form_id"] = original.id
++        payload["duplicate_of_full_number"] = original.full_number
++        payload["duplicate_of_issued_at"] = original.issued_at
+     if form.blank_type == BLANK_TYPE_DRIVER_MEDICAL_CERTIFICATE and form.series in PAPER_CERTIFICATE_SERIES:
+         batch = db.get(BlankBatch, form.batch_id) if form.batch_id else None
+         payload["is_paper_certificate"] = batch is not None and is_paper_certificate_series(
+diff --git a/backend/app/services/document_generator.py b/backend/app/services/document_generator.py
+index 4f6fe0b..cdf605e 100644
+--- a/backend/app/services/document_generator.py
++++ b/backend/app/services/document_generator.py
+@@ -46,6 +46,7 @@ from app.models.service import Service
+ from app.schemas.document_generation import DocumentGenerateResponse
+ from app.services.audit import write_audit_log
+ from app.services.blank_forms import (
++    duplicate_original_of,
+     issue_specific_blank,
+     issue_next_blank,
+     resolve_required_blank_type,
+@@ -1047,6 +1048,8 @@ def _build_miac_driver_xml(
+     client: Client,
+     blank_form: BlankForm,
+     exams: list[DoctorExam],
++    *,
++    duplicate_of: BlankForm | None = None,
+ ) -> ET.ElementTree:
+     chairman, conclusion, conclusion_date, doctor_name = _miac_chairman_values(exams)
+     _validate_miac_values(
+@@ -1069,9 +1072,10 @@ def _build_miac_driver_xml(
+     blank_info = _miac_mb_add(request, "blankInfo")
+     _miac_mb_add(blank_info, "id", blank_form.full_number)
+     _miac_mb_add(blank_info, "isSpoiled", "false")
++    # Дубликат утраченной справки: серия и номер первоначального бланка в том же виде, что id.
+     duplicate = _miac_mb_add(blank_info, "duplicate")
+-    _miac_mb_add(duplicate, "isDuplicated", "false")
+-    _miac_mb_add(duplicate, "duplicateId")
++    _miac_mb_add(duplicate, "isDuplicated", _bool_text(duplicate_of is not None))
++    _miac_mb_add(duplicate, "duplicateId", duplicate_of.full_number if duplicate_of is not None else "")
+ 
+     client_info = _miac_mb_add(request, "clientInfo")
+     _miac_mb_add(client_info, "surname", client.last_name)
+@@ -1218,9 +1222,10 @@ def _generate_miac_xml(
+     client: Client,
+     blank_form: BlankForm,
+     exams: list[DoctorExam],
++    duplicate_of: BlankForm | None = None,
+ ) -> None:
+     if kind == "driver":
+-        tree = _build_miac_driver_xml(client, blank_form, exams)
++        tree = _build_miac_driver_xml(client, blank_form, exams, duplicate_of=duplicate_of)
+     elif kind == "gims":
+         tree = _build_miac_gims_xml(client, blank_form, exams)
+     else:
+@@ -1294,6 +1299,7 @@ def generate_miac_xml_for_blank(
+             client=client,
+             blank_form=blank_form,
+             exams=exams,
++            duplicate_of=duplicate_original_of(db, blank_form),
+         )
+     except Exception:
+         output_path.unlink(missing_ok=True)
+@@ -6489,10 +6495,14 @@ def generate_document(
+     print_variant: str | None = None,
+     template_center_id: int | None = None,
+     user_id: int = 1,
++    duplicate_of_blank_form_id: int | None = None,
+ ) -> DocumentGenerateResponse:
+     print_variant_value = str(print_variant or "").strip().lower()
+     side_print_variants = {"driver_front", "driver_back", "tractor_front", "tractor_back"}
+     is_side_print = print_variant_value in side_print_variants
++    # Дубликат печатают в окне водительской справки: сторона бланка на выбранном новом номере.
++    if duplicate_of_blank_form_id is not None and not (is_side_print and blank_form_id is not None):
++        raise ValueError("Дубликат печатается на выбранном новом бланке в окне водительской справки")
+     template = None
+     if template_id is not None:
+         template = db.get(DocumentTemplate, template_id)
+@@ -6621,6 +6631,7 @@ def generate_document(
+                 encounter_id=encounter.id,
+                 user_id=user_id,
+                 allow_reuse=True,
++                duplicate_of_form_id=duplicate_of_blank_form_id,
+             )
+ 
+         context = build_document_context(
+@@ -6693,6 +6704,7 @@ def generate_document(
+                 client=client,
+                 blank_form=blank_form,
+                 exams=document_exams,
++                duplicate_of=duplicate_original_of(db, blank_form),
+             )
+         elif template.template_type == "xml":
+             xml_context = context.copy()
+diff --git a/backend/migrations/versions/20261205_0036_add_blank_form_duplicate_of.py b/backend/migrations/versions/20261205_0036_add_blank_form_duplicate_of.py
+new file mode 100644
+index 0000000..1ed7a0e
+--- /dev/null
++++ b/backend/migrations/versions/20261205_0036_add_blank_form_duplicate_of.py
+@@ -0,0 +1,54 @@
++"""Дубликат справки: новый бланк ссылается на первоначальный бланк обращения.
++
++Revision ID: 20261205_0036
++Revises: 20261205_0035
++Create Date: 2026-12-05
++
++blank_forms.duplicate_of_form_id — бланк выдан дубликатом утраченной справки, а ссылка ведёт
++на первоначальный бланк того же обращения. Его серия и номер видны в истории бланков и уходят
++в XML МИАЦ (isDuplicated, duplicateId). У выданных раньше бланков ссылки нет (NULL): это
++обычная выдача. Удалённый очисткой первоначальный бланк обнуляет ссылку (ON DELETE SET NULL).
++Откат удаляет столбец: бланки дубликатов остаются выданными, но без ссылки на первоначальный.
++"""
++
++from collections.abc import Sequence
++
++import sqlalchemy as sa
++from alembic import op
++
++
++revision: str = "20261205_0036"
++down_revision: str | None = "20261205_0035"
++branch_labels: str | Sequence[str] | None = None
++depends_on: str | Sequence[str] | None = None
++
++
++COLUMN = "duplicate_of_form_id"
++INDEX = "ix_blank_forms_duplicate_of_form_id"
++FOREIGN_KEY = "fk_blank_forms_duplicate_of_form_id_blank_forms"
++
++
++def upgrade() -> None:
++    # Первая миграция (Base.metadata.create_all) на пустой базе создаёт таблицу по текущим
++    # моделям уже со столбцом, его индексом и внешним ключом, поэтому добавляем только то,
++    # чего нет.
++    inspector = sa.inspect(op.get_bind())
++    columns = {column["name"] for column in inspector.get_columns("blank_forms")}
++    if COLUMN not in columns:
++        op.add_column("blank_forms", sa.Column(COLUMN, sa.Integer(), nullable=True))
++        op.create_foreign_key(
++            FOREIGN_KEY,
++            "blank_forms",
++            "blank_forms",
++            [COLUMN],
++            ["id"],
++            ondelete="SET NULL",
++        )
++    indexes = {index["name"] for index in inspector.get_indexes("blank_forms")}
++    if INDEX not in indexes:
++        op.create_index(INDEX, "blank_forms", [COLUMN])
++
++
++def downgrade() -> None:
++    # Индекс и внешний ключ уходят вместе со столбцом.
++    op.drop_column("blank_forms", COLUMN)
+diff --git a/backend/tests/test_blank_duplicates.py b/backend/tests/test_blank_duplicates.py
+new file mode 100644
+index 0000000..53f7c76
+--- /dev/null
++++ b/backend/tests/test_blank_duplicates.py
+@@ -0,0 +1,486 @@
++"""Дубликат утраченной справки ВУ печатается на новом бланке со ссылкой на первоначальный.
++
++Клиент потерял справку. В обращении, где её выдали, оператор берёт новый свободный номер и
++нажимает «Печать дубликата». Новый бланк выдаётся тому же обращению и ссылается на
++первоначальный (на первый в цепочке, если дубликат выдают повторно), а первоначальный бланк
++остаётся выданным. Ссылку показывает история бланков, а XML МИАЦ дубликата получает
++isDuplicated=true и в duplicateId серию и номер первоначального бланка.
++"""
++
++from datetime import date, datetime, timezone
++import os
++from pathlib import Path
++import sys
++import tempfile
++import unittest
++from types import SimpleNamespace
++import xml.etree.ElementTree as ET
++
++from fastapi import HTTPException
++from sqlalchemy import create_engine, select
++from sqlalchemy.orm import sessionmaker
++
++
++os.environ.setdefault("ALLOW_SQLITE", "true")
++sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
++
++import app.models  # noqa: E402,F401
++from app.api.v1.routes import blanks as blanks_routes  # noqa: E402
++from app.core.config import settings  # noqa: E402
++from app.db.base import Base  # noqa: E402
++from app.models.audit_log import AuditLog  # noqa: E402
++from app.models.blank_form import (  # noqa: E402
++    BLANK_STATUS_FREE,
++    BLANK_STATUS_ISSUED,
++    BLANK_TYPE_DRIVER_MEDICAL_CERTIFICATE,
++    BlankBatch,
++    BlankForm,
++)
++from app.models.center import Center  # noqa: E402
++from app.models.client import Client  # noqa: E402
++from app.models.doctor_exam import DoctorExam  # noqa: E402
++from app.models.document_template import DocumentTemplate  # noqa: E402
++from app.models.encounter import Encounter  # noqa: E402
++from app.services.blank_forms import (  # noqa: E402
++    BlankDuplicateError,
++    BlankServiceError,
++    duplicate_original_of,
++    enrich_form_for_read,
++    find_duplicate_original,
++    issue_specific_blank,
++    release_form,
++)
++from app.services.document_generator import (  # noqa: E402
++    MIAC_DRIVER_TEMPLATE,
++    MIAC_NS,
++    SOAP_NS,
++    _build_miac_driver_xml,
++    generate_document,
++    generate_miac_xml_for_blank,
++)
++
++
++DRIVER = BLANK_TYPE_DRIVER_MEDICAL_CERTIFICATE
++SERIES = "404263"
++TEMPLATES_DIR = Path(__file__).resolve().parents[2] / "assets" / "templates" / "Templates"
++NS = {"soapenv": SOAP_NS, "mb": MIAC_NS}
++
++
++class BlankDuplicateTests(unittest.TestCase):
++    def setUp(self):
++        self.engine = create_engine("sqlite:///:memory:")
++        Base.metadata.create_all(self.engine)
++        self.Session = sessionmaker(bind=self.engine)
++        self.temporary_directory = tempfile.TemporaryDirectory()
++        self.addCleanup(self.temporary_directory.cleanup)
++        root = Path(self.temporary_directory.name)
++        for name, value in (
++            ("generated_documents_dir", root / "generated"),
++            ("document_template_overrides_dir", root / "template-overrides"),
++        ):
++            self.addCleanup(setattr, settings, name, getattr(settings, name))
++            setattr(settings, name, str(value))
++
++    def tearDown(self):
++        Base.metadata.drop_all(self.engine)
++        self.engine.dispose()
++
++    def seed(self, db, *, numbers=(5682, 5683, 5684, 5685)):
++        center = Center(code="center-a", name="Мед-Авто")
++        client = Client(
++            patient_number=1,
++            last_name="Федоров",
++            first_name="Дмитрий",
++            middle_name="Алексеевич",
++            birth_date=date(1985, 3, 14),
++            sex="M",
++            admission_category="B",
++            address_text="г. Тверь, ул. Советская, д. 1",
++        )
++        db.add_all([center, client])
++        db.flush()
++        encounter = Encounter(
++            center_id=center.id,
++            client_id=client.id,
++            encounter_date=date(2026, 12, 1),
++            payment_type="cash",
++        )
++        batch = BlankBatch(
++            center_id=center.id,
++            blank_type=DRIVER,
++            series=SERIES,
++            number_from=min(numbers),
++            number_to=max(numbers),
++            number_width=6,
++            quantity=len(numbers),
++        )
++        db.add_all([encounter, batch])
++        db.flush()
++        forms = {}
++        for number in numbers:
++            form = BlankForm(
++                batch_id=batch.id,
++                center_id=center.id,
++                blank_type=DRIVER,
++                series=SERIES,
++                number_value=number,
++                full_number=f"{SERIES}{number:06d}",
++                status=BLANK_STATUS_FREE,
++            )
++            db.add(form)
++            forms[number] = form
++        db.add(
++            DoctorExam(
++                client_id=client.id,
++                encounter_id=encounter.id,
++                doctor_role_id="chairman",
++                doctor_name="Петров Пётр Петрович",
++                fields_json={"conclusion": "Годен", "categoryB": True},
++                result_text="Годен",
++                is_completed=True,
++                completed_at=datetime(2026, 12, 1, 9, tzinfo=timezone.utc),
++            )
++        )
++        db.flush()
++        return SimpleNamespace(center=center, client=client, encounter=encounter, forms=forms)
++
++    def issue(self, db, seed, number, *, duplicate_of=None, encounter=None):
++        encounter = encounter or seed.encounter
++        return issue_specific_blank(
++            db,
++            form_id=seed.forms[number].id,
++            blank_type=DRIVER,
++            client_id=encounter.client_id,
++            center_id=encounter.center_id,
++            encounter_id=encounter.id,
++            user_id=None,
++            allow_reuse=True,
++            duplicate_of_form_id=duplicate_of.id if duplicate_of is not None else None,
++        )
++
++    def test_duplicate_takes_a_new_blank_and_keeps_the_original_issued(self):
++        with self.Session() as db:
++            seed = self.seed(db)
++            original = self.issue(db, seed, 5682)
++
++            duplicate = self.issue(db, seed, 5683, duplicate_of=original)
++
++            self.assertEqual(duplicate.status, BLANK_STATUS_ISSUED)
++            self.assertEqual(duplicate.encounter_id, seed.encounter.id)
++            self.assertEqual(duplicate.duplicate_of_form_id, original.id)
++            self.assertEqual(original.status, BLANK_STATUS_ISSUED)
++            self.assertIsNone(original.duplicate_of_form_id)
++            issue_log = db.execute(
++                select(AuditLog).where(AuditLog.entity_id == duplicate.id, AuditLog.action == "issue")
++            ).scalar_one()
++            self.assertEqual(issue_log.payload_json["duplicate_of_form_id"], original.id)
++            self.assertEqual(issue_log.payload_json["duplicate_of_full_number"], "404263005682")
++
++            # Оборот печатается на том же номере: дубликат берёт уже выданный ему бланк.
++            self.assertIs(self.issue(db, seed, 5683, duplicate_of=original), duplicate)
++            self.assertIs(self.issue(db, seed, 5683), duplicate)
++            self.assertEqual(duplicate.duplicate_of_form_id, original.id)
++
++    def test_history_shows_the_number_and_date_of_the_original(self):
++        with self.Session() as db:
++            seed = self.seed(db)
++            original = self.issue(db, seed, 5682)
++            original.issued_at = datetime(2026, 12, 1, 10, 30)
++            duplicate = self.issue(db, seed, 5683, duplicate_of=original)
++
++            read = enrich_form_for_read(db, duplicate)
++            self.assertEqual(read["duplicate_of_form_id"], original.id)
++            self.assertEqual(read["duplicate_of_full_number"], "404263005682")
++            self.assertEqual(read["duplicate_of_issued_at"], datetime(2026, 12, 1, 10, 30))
++            plain = enrich_form_for_read(db, original)
++            self.assertIsNone(plain["duplicate_of_form_id"])
++            self.assertIsNone(plain["duplicate_of_full_number"])
++
++    def test_repeated_duplicate_points_to_the_first_blank(self):
++        with self.Session() as db:
++            seed = self.seed(db)
++            original = self.issue(db, seed, 5682)
++            self.assertEqual(find_duplicate_original(
++                db, blank_type=DRIVER, client_id=seed.client.id, encounter_id=seed.encounter.id,
++            ).id, original.id)
++            first = self.issue(db, seed, 5683, duplicate_of=original)
++
++            # Последний выданный бланк — дубликат, но первоначальным остаётся первый.
++            found = find_duplicate_original(
++                db, blank_type=DRIVER, client_id=seed.client.id, encounter_id=seed.encounter.id,
++            )
++            self.assertEqual(found.id, original.id)
++            # Окно, открытое до первого дубликата, могло назвать первоначальным и его.
++            second = self.issue(db, seed, 5684, duplicate_of=first)
++            self.assertEqual(second.duplicate_of_form_id, original.id)
++
++    def test_encounter_without_issued_blank_has_no_original(self):
++        with self.Session() as db:
++            seed = self.seed(db)
++            self.assertIsNone(find_duplicate_original(
++                db, blank_type=DRIVER, client_id=seed.client.id, encounter_id=seed.encounter.id,
++            ))
++
++    def test_duplicate_needs_a_new_free_blank(self):
++        with self.Session() as db:
++            seed = self.seed(db)
++            original = self.issue(db, seed, 5682)
++            # Тот же номер, что у первоначального бланка.
++            with self.assertRaises(BlankDuplicateError):
++                self.issue(db, seed, 5682, duplicate_of=original)
++            # Номер, уже выданный этому обращению обычной справкой, задним числом дубликатом не станет.
++            regular = self.issue(db, seed, 5683)
++            with self.assertRaises(BlankDuplicateError):
++                self.issue(db, seed, 5683, duplicate_of=original)
++            self.assertIsNone(regular.duplicate_of_form_id)
++            # Номер другого обращения занят.
++            other = Encounter(
++                center_id=seed.center.id,
++                client_id=seed.client.id,
++                encounter_date=date(2026, 12, 3),
++                payment_type="cash",
++            )
++            db.add(other)
++            db.flush()
++            self.issue(db, seed, 5684, encounter=other)
++            with self.assertRaises(BlankServiceError):
++                self.issue(db, seed, 5684, duplicate_of=original)
++
++    def test_original_must_be_issued_to_this_encounter(self):
++        with self.Session() as db:
++            seed = self.seed(db)
++            other = Encounter(
++                center_id=seed.center.id,
++                client_id=seed.client.id,
++                encounter_date=date(2026, 12, 3),
++                payment_type="cash",
++            )
++            db.add(other)
++            db.flush()
++            foreign_original = self.issue(db, seed, 5682, encounter=other)
++            with self.assertRaises(BlankDuplicateError):
++                self.issue(db, seed, 5683, duplicate_of=foreign_original)
++            self.assertEqual(seed.forms[5683].status, BLANK_STATUS_FREE)
++
++            released = self.issue(db, seed, 5684)
++            release_form(db, form_id=released.id, user_id=None)
++            with self.assertRaises(BlankDuplicateError):
++                self.issue(db, seed, 5685, duplicate_of=released)
++            self.assertEqual(seed.forms[5685].status, BLANK_STATUS_FREE)
++
++    def test_release_clears_the_link_of_a_freed_number(self):
++        with self.Session() as db:
++            seed = self.seed(db)
++            original = self.issue(db, seed, 5682)
++            duplicate = self.issue(db, seed, 5683, duplicate_of=original)
++
++            release_form(db, form_id=duplicate.id, user_id=None)
++
++            self.assertEqual(duplicate.status, BLANK_STATUS_FREE)
++            self.assertIsNone(duplicate.duplicate_of_form_id)
++            release_log = db.execute(
++                select(AuditLog).where(AuditLog.entity_id == duplicate.id, AuditLog.action == "release")
++            ).scalar_one()
++            self.assertEqual(release_log.payload_json["duplicate_of_form_id"], original.id)
++
++    def test_freed_original_no_longer_marks_the_duplicate(self):
++        # Освобождённый первоначальный номер выдадут другому пациенту: его номер нельзя
++        # называть первоначальным ни в истории, ни в XML.
++        with self.Session() as db:
++            seed = self.seed(db)
++            original = self.issue(db, seed, 5682)
++            duplicate = self.issue(db, seed, 5683, duplicate_of=original)
++            self.assertEqual(duplicate_original_of(db, duplicate).id, original.id)
++
++            release_form(db, form_id=original.id, user_id=None)
++
++            self.assertIsNone(duplicate_original_of(db, duplicate))
++            self.assertIsNone(enrich_form_for_read(db, duplicate)["duplicate_of_full_number"])
++
++    def test_clearing_the_original_sets_the_link_to_null(self):
++        # Очистка удаляет номера одним запросом: внешний ключ сам обнуляет ссылку дубликата.
++        foreign_key = next(iter(BlankForm.__table__.c.duplicate_of_form_id.foreign_keys))
++        self.assertEqual(foreign_key.column.table.name, "blank_forms")
++        self.assertEqual(foreign_key.ondelete, "SET NULL")
++
++    def test_driver_xml_marks_a_duplicate_with_the_original_number(self):
++        exams = [
++            SimpleNamespace(
++                doctor_role_id="chairman",
++                fields_json={"conclusion": "Годен", "categoryB": True},
++                is_completed=True,
++                doctor_name="Петров Пётр Петрович",
++                diagnosis="",
++                result_text="Годен",
++                comment="",
++                completed_at=datetime(2026, 12, 1, 9, tzinfo=timezone.utc),
++                deleted_at=None,
++            )
++        ]
++        client = SimpleNamespace(
++            last_name="Федоров",
++            first_name="Дмитрий",
++            middle_name="Алексеевич",
++            birth_date=date(1985, 3, 14),
++            address_text="г. Тверь",
++            registration_text="",
++            snils="",
++            admission_category="B",
++            indications="",
++        )
++        blank = SimpleNamespace(full_number="404263005683")
++
++        plain = _build_miac_driver_xml(client, blank, exams).getroot()
++        duplicate = _build_miac_driver_xml(
++            client, blank, exams, duplicate_of=SimpleNamespace(full_number="404263005682")
++        ).getroot()
++
++        info = "soapenv:Body/mb:fillGibddBlankV4Request/mb:blankInfo"
++        self.assertEqual(plain.findtext(f"{info}/mb:duplicate/mb:isDuplicated", namespaces=NS), "false")
++        self.assertEqual(plain.findtext(f"{info}/mb:duplicate/mb:duplicateId", namespaces=NS), "")
++        self.assertEqual(duplicate.findtext(f"{info}/mb:id", namespaces=NS), "404263005683")
++        self.assertEqual(duplicate.findtext(f"{info}/mb:duplicate/mb:isDuplicated", namespaces=NS), "true")
++        self.assertEqual(duplicate.findtext(f"{info}/mb:duplicate/mb:duplicateId", namespaces=NS), "404263005682")
++
++    def test_day_export_sends_the_duplicate_with_its_original(self):
++        with self.Session() as db:
++            seed = self.seed(db)
++            template = DocumentTemplate(
++                code="miac-driver",
++                name="Водительская XML",
++                file_name=MIAC_DRIVER_TEMPLATE,
++                file_path=str(TEMPLATES_DIR / MIAC_DRIVER_TEMPLATE),
++                template_type="xml",
++                output_format="xml",
++                is_active=True,
++            )
++            db.add(template)
++            original = self.issue(db, seed, 5682)
++            duplicate = self.issue(db, seed, 5683, duplicate_of=original)
++            db.flush()
++            output_dir = Path(settings.generated_documents_dir) / "xml"
++
++            files = {
++                form.full_number: generate_miac_xml_for_blank(
++                    db, template=template, blank_form=form, output_dir=output_dir
++                ).file_path
++                for form in (original, duplicate)
++            }
++
++            info = "soapenv:Body/mb:fillGibddBlankV4Request/mb:blankInfo"
++            original_xml = ET.parse(files["404263005682"]).getroot()
++            duplicate_xml = ET.parse(files["404263005683"]).getroot()
++            self.assertEqual(original_xml.findtext(f"{info}/mb:duplicate/mb:isDuplicated", namespaces=NS), "false")
++            self.assertEqual(duplicate_xml.findtext(f"{info}/mb:id", namespaces=NS), "404263005683")
++            self.assertEqual(duplicate_xml.findtext(f"{info}/mb:duplicate/mb:isDuplicated", namespaces=NS), "true")
++            self.assertEqual(
++                duplicate_xml.findtext(f"{info}/mb:duplicate/mb:duplicateId", namespaces=NS), "404263005682"
++            )
++
++    def driver_side_template(self, db, file_name, code):
++        template = DocumentTemplate(
++            code=code,
++            name=file_name,
++            file_name=file_name,
++            file_path=str(TEMPLATES_DIR / file_name),
++            template_type="xls",
++            output_format="xls",
++            is_active=True,
++        )
++        db.add(template)
++        db.flush()
++        return template
++
++    def test_print_puts_both_sides_of_the_duplicate_on_the_new_blank(self):
++        with self.Session() as db:
++            seed = self.seed(db)
++            front = self.driver_side_template(db, "водительская лицевая.xls", "driver-front")
++            back = self.driver_side_template(db, "водительская обратн ст.xls", "driver-back")
++            original = self.issue(db, seed, 5682)
++            new_blank = seed.forms[5683]
++
++            printed_front = generate_document(
++                db,
++                template_id=front.id,
++                template_code=None,
++                client_id=seed.client.id,
++                encounter_id=seed.encounter.id,
++                blank_form_id=new_blank.id,
++                print_variant="driver_front",
++                duplicate_of_blank_form_id=original.id,
++            )
++            printed_back = generate_document(
++                db,
++                template_id=back.id,
++                template_code=None,
++                client_id=seed.client.id,
++                encounter_id=seed.encounter.id,
++                blank_form_id=new_blank.id,
++                print_variant="driver_back",
++            )
++
++            self.assertEqual(printed_front.blank_form_id, new_blank.id)
++            self.assertEqual(printed_back.blank_form_id, new_blank.id)
++            self.assertEqual(new_blank.status, BLANK_STATUS_ISSUED)
++            self.assertEqual(new_blank.duplicate_of_form_id, original.id)
++            self.assertEqual(original.status, BLANK_STATUS_ISSUED)
++
++    def test_duplicate_is_printed_only_on_a_chosen_blank_side(self):
++        with self.Session() as db:
++            seed = self.seed(db)
++            original = self.issue(db, seed, 5682)
++            front = self.driver_side_template(db, "водительская лицевая.xls", "driver-front")
++            with self.assertRaises(ValueError):
++                generate_document(
++                    db,
++                    template_id=front.id,
++                    template_code=None,
++                    client_id=seed.client.id,
++                    encounter_id=seed.encounter.id,
++                    print_variant="driver_front",
++                    duplicate_of_blank_form_id=original.id,
++                )
++
++    def test_route_returns_the_original_of_the_encounter(self):
++        with self.Session() as db:
++            seed = self.seed(db)
++            employee = SimpleNamespace(sees_all_centers=False, work_centers=[SimpleNamespace(id=seed.center.id)])
++            stranger = SimpleNamespace(sees_all_centers=False, work_centers=[SimpleNamespace(id=seed.center.id + 1)])
++
++            with self.assertRaises(HTTPException) as missing:
++                blanks_routes.get_duplicate_original_form(
++                    blank_type=DRIVER, encounter_id=seed.encounter.id, center_id=None, db=db, current_user=employee,
++                )
++            self.assertEqual(missing.exception.status_code, 404)
++
++            original = self.issue(db, seed, 5682)
++            self.issue(db, seed, 5683, duplicate_of=original)
++            read = blanks_routes.get_duplicate_original_form(
++                blank_type=DRIVER, encounter_id=seed.encounter.id, center_id=None, db=db, current_user=employee,
++            )
++            self.assertEqual(read.id, original.id)
++            self.assertEqual(read.full_number, "404263005682")
++
++            with self.assertRaises(HTTPException) as foreign:
++                blanks_routes.get_duplicate_original_form(
++                    blank_type=DRIVER, encounter_id=seed.encounter.id, center_id=None, db=db, current_user=stranger,
++                )
++            self.assertEqual(foreign.exception.status_code, 403)
++
++            # Окно печати другого медцентра первоначальный бланк этого обращения не получит.
++            admin = SimpleNamespace(sees_all_centers=True, work_centers=[])
++            with self.assertRaises(HTTPException) as other_center:
++                blanks_routes.get_duplicate_original_form(
++                    blank_type=DRIVER, encounter_id=seed.encounter.id, center_id=seed.center.id + 1,
++                    db=db, current_user=admin,
++                )
++            self.assertEqual(other_center.exception.status_code, 404)
++            same_center = blanks_routes.get_duplicate_original_form(
++                blank_type=DRIVER, encounter_id=seed.encounter.id, center_id=seed.center.id,
++                db=db, current_user=employee,
++            )
++            self.assertEqual(same_center.id, original.id)
++
++
++if __name__ == "__main__":
++    unittest.main()
+diff --git a/frontend/public/demo/app.js b/frontend/public/demo/app.js
+index f4a0419..5dd4c95 100644
+--- a/frontend/public/demo/app.js
++++ b/frontend/public/demo/app.js
+@@ -11753,6 +11753,59 @@ async function pickManualDriverBlank(flowState, number) {
+   return normalizeDriverPrintBlank(await apiRequest(`/blanks/forms/${Number(form.id)}/manual-pick`, { method: "POST" }));
+ }
+ 
++// «Печать дубликата»: клиент потерял справку. Дубликат печатают в обращении, где справку
++// выдали, на новом свободном номере, и он ссылается на первоначальный бланк обращения:
++// его номер видно в истории бланков, а XML МИАЦ получает его в duplicateId.
++async function loadDriverDuplicateOriginal(flowState) {
++  flowState.duplicateOriginal = null;
++  const encounterId = Number(flowState.visit?.backendId);
++  if (!encounterId || flowState.blankType !== BLANK_TYPE_DRIVER_MEDICAL_CERTIFICATE) return;
++  try {
++    const query = new URLSearchParams({
++      blank_type: flowState.blankType,
++      encounter_id: String(encounterId),
++      center_id: String(flowState.centerId),
++    });
++    flowState.duplicateOriginal = normalizeDriverPrintBlank(
++      await apiRequest(`/blanks/forms/duplicate-original?${query.toString()}`),
++    );
++  } catch (error) {
++    // 404: в обращении справка ещё не выдана, дубликат печатать не с чего.
++    if (Number(error?.status) !== 404) console.warn("Не удалось найти первоначальный бланк обращения", error);
++  }
++}
++
++// Дубликат ложится на новый свободный номер. Уже выданный обращению номер годится только
++// для второй стороны того же дубликата.
++function isDriverDuplicateBlank(currentBlank, original) {
++  if (!original?.id || !currentBlank?.id || String(currentBlank.id) === String(original.id)) return false;
++  return currentBlank.status === "free" || String(currentBlank.duplicate_of_form_id ?? "") === String(original.id);
++}
++
++function renderDriverDuplicateControls(original, currentBlank, disabled) {
++  const ready = isDriverDuplicateBlank(currentBlank, original);
++  const title = !original?.id
++    ? "Дубликат печатают в обращении, где справка уже выдана"
++    : ready
++      ? "Напечатать дубликат утраченной справки на выбранном новом бланке"
++      : "Дубликат печатается на новом бланке: нажмите «Найти номер»";
++  let note = "";
++  if (original?.id) {
++    const parts = getDriverPrintBlankParts(original, original.series);
++    // Дата выдачи по Москве, как в истории бланков и в XML за день: сервер отдаёт время в UTC.
++    const issuedText = String(original.issued_at || "").trim();
++    const issuedDate = issuedText ? parseTimeZoneAwareIsoDateTime(issuedText) : null;
++    const issuedAt = issuedDate ? issuedDate.toLocaleDateString("ru-RU", RU_DATE_FORMAT_OPTIONS) : formatApiDate(issuedText);
++    note = `<span class="driver-print-classic__duplicate-note">Первоначальный бланк: ${escapeHtml([parts.series, parts.number].filter(Boolean).join(" "))}${issuedAt ? ` от ${escapeHtml(issuedAt)}` : ""}</span>`;
++  }
++  return `
++    <div class="driver-print-classic__duplicate">
++      <button type="button" class="driver-print-classic__button driver-print-classic__button--duplicate" id="driverPrintDuplicate" title="${escapeHtml(title)}" ${disabled || !ready ? "disabled" : ""}>Печать дубликата</button>
++      ${note}
++    </div>
++  `;
++}
++
+ async function openDriverPrintFlow(options = {}) {
+   ensureVisitsStore();
+   // Окно печати открывают из карточки врача и из журнала, и обращение там уже
+@@ -11907,6 +11960,7 @@ async function openDriverPrintFlow(options = {}) {
+     error: "",
+     batchParts: [],
+     batchPartId: null,
++    duplicateOriginal: null,
+   };
+   flowState.selectedCertificateType =
+     String(options.selectedCertificateType || "").toLowerCase() ||
+@@ -11921,7 +11975,11 @@ async function openDriverPrintFlow(options = {}) {
+     flowState.selectedSeries = flowState.selectedSeries || normalizeBlankSeries(seriesOptions[0]?.series);
+   }
+ 
+-  await loadDriverFlowBatchParts(flowState);
++  await Promise.all([
++    loadDriverFlowBatchParts(flowState),
++    // Дубликат есть только у справки ВУ, которая печатается лицевой стороной и оборотом.
++    isOrdinaryDriverFlow ? loadDriverDuplicateOriginal(flowState) : null,
++  ]);
+ 
+   if (!flowState.currentBlank && isPreenteredBlankFlow(flowState.selectedSeries, flowState.blankType)) {
+     try {
+@@ -11940,14 +11998,19 @@ async function openDriverPrintFlow(options = {}) {
+     }
+   }
+ 
+-  const renderPrintActions = () => {
+-    const certificateTypes = flowState.compactCertificateFlow && flowState.selectedCertificateType
++  // Справки, которые печатает окно. Пустой список — справка ВУ: лицевая сторона и оборот.
++  const getFlowCertificateTypes = () => (
++    flowState.compactCertificateFlow && flowState.selectedCertificateType
+       ? [flowState.selectedCertificateType]
+       : flowState.certificateTypes.length
+       ? flowState.certificateTypes
+       : flowState.selectedCertificateType
+         ? [flowState.selectedCertificateType]
+-        : [];
++        : []
++  );
++
++  const renderPrintActions = () => {
++    const certificateTypes = getFlowCertificateTypes();
+     if (certificateTypes.length === 1 && certificateTypes[0] === "071") {
+       const tractorPrintDisabled = flowState.loading || !flowState.currentBlank?.id || !flowState.template;
+       return `
+@@ -12080,6 +12143,8 @@ async function openDriverPrintFlow(options = {}) {
+     flowState.loading = true;
+     flowState.error = "";
+     renderFlow();
++    // Дубликат: новый бланк выдаётся со ссылкой на первоначальный бланк обращения.
++    const duplicateOfId = options.duplicateOf?.id ? Number(options.duplicateOf.id) : null;
+     try {
+       await prepareVisitDoctorExamsForDocuments(flowState.client, flowState.visit);
+       const result = await apiRequest("/documents/print", {
+@@ -12090,12 +12155,14 @@ async function openDriverPrintFlow(options = {}) {
+           encounter_id: flowState.visit.backendId ? Number(flowState.visit.backendId) : null,
+           blank_form_id: Number(flowState.currentBlank.id),
+           print_variant: variant.id,
++          ...(duplicateOfId ? { duplicate_of_blank_form_id: duplicateOfId } : {}),
+         }),
+       });
+       flowState.currentBlank = {
+         ...flowState.currentBlank,
+         status: "issued",
+         generated_document_id: result.generated_document_id ?? null,
++        ...(duplicateOfId ? { duplicate_of_form_id: duplicateOfId } : {}),
+       };
+       const printedDocument = registerGeneratedDocument(result, "driver", flowState.client, flowState.visit);
+       const printOutcome = await printGeneratedDocumentDirectly(printedDocument, { targetWindow: options.targetWindow });
+@@ -12179,6 +12246,7 @@ async function openDriverPrintFlow(options = {}) {
+       ["gims", "071", "lmk"].includes(String(visibleCertificateType || "").toLowerCase());
+     const blankManagementDisabled = flowState.loading || !flowState.currentBlank?.id;
+     const canEnterBlankNumber = canReplaceBlank;
++    const duplicateFlow = isOrdinaryDriverFlow && !getFlowCertificateTypes().length;
+ 
+     openActionModal(
+       "Печать результатов:",
+@@ -12219,7 +12287,9 @@ async function openDriverPrintFlow(options = {}) {
+           ${
+             flowState.compactCertificateFlow
+               ? ""
+-              : '<button type="button" class="driver-print-classic__button driver-print-classic__button--duplicate" disabled>Печать дубликата</button>'
++              : duplicateFlow
++                ? renderDriverDuplicateControls(flowState.duplicateOriginal, flowState.currentBlank, flowState.loading || !flowState.template)
++                : '<button type="button" class="driver-print-classic__button driver-print-classic__button--duplicate" disabled>Печать дубликата</button>'
+           }
+ 
+           ${flowState.error || flowState.batchPartsError ? `<div class="driver-print-classic__error">${escapeHtml(flowState.error || flowState.batchPartsError)}</div>` : ""}
+@@ -12413,7 +12483,7 @@ async function openDriverPrintFlow(options = {}) {
+     document.getElementById("driverBlankNumber")?.addEventListener("input", (event) => {
+       flowState.manualNumberDraft = event.target.value;
+       flowState.currentBlank = null;
+-      document.querySelectorAll("[data-driver-print-variant], [data-driver-print-selected-certificate], #driverReleaseBlank, #driverReplaceSpoiledBlank").forEach((button) => { button.disabled = true; });
++      document.querySelectorAll("[data-driver-print-variant], [data-driver-print-selected-certificate], #driverReleaseBlank, #driverReplaceSpoiledBlank, #driverPrintDuplicate").forEach((button) => { button.disabled = true; });
+     });
+     document.getElementById("driverBlankNumber")?.addEventListener("keydown", (event) => {
+       if (event.key === "Enter" && canEnterBlankNumber) pickManualBlankNumber();
+@@ -12432,6 +12502,7 @@ async function openDriverPrintFlow(options = {}) {
+             method: "POST",
+           });
+           await refreshDocumentWorkflowState(flowState.clientId, flowState.visit.backendId || null);
++          if (duplicateFlow) await loadDriverDuplicateOriginal(flowState);
+         }
+         flowState.currentBlank = null;
+         showToast(`Номер ${currentBlank.full_number || ""} освобождён`);
+@@ -12490,6 +12561,7 @@ async function openDriverPrintFlow(options = {}) {
+           await apiRequest(`/blanks/forms/next?${query.toString()}`),
+         );
+         await refreshDocumentWorkflowState(flowState.clientId, flowState.visit.backendId || null);
++        if (duplicateFlow && currentBlank.status !== "free") await loadDriverDuplicateOriginal(flowState);
+         if (flowState.currentBlank?.id) {
+           const nextParts = getDriverPrintBlankParts(flowState.currentBlank, flowState.selectedSeries);
+           showToast(`Бланк ${currentBlank.full_number || ""} списан. Подставлен следующий номер ${nextParts.fullNumber || nextParts.number}`);
+@@ -12515,6 +12587,15 @@ async function openDriverPrintFlow(options = {}) {
+       });
+     });
+ 
++    // Дубликат печатается, как справка: лицевая сторона, проверка листа, затем «Печатать оборот»
++    // на том же новом номере. Ссылку на первоначальный бланк новый номер получает с лицевой.
++    document.getElementById("driverPrintDuplicate")?.addEventListener("click", async () => {
++      const original = flowState.duplicateOriginal;
++      if (flowState.loading || !isDriverDuplicateBlank(flowState.currentBlank, original)) return;
++      const targetWindow = openDocumentTargetWindow();
++      await printVariant("driver_front", { targetWindow, duplicateOf: original });
++    });
++
+     document.querySelectorAll("[data-driver-print-selected-certificate]").forEach((button) => {
+       button.addEventListener("click", async () => {
+         const targetWindow = openDocumentTargetWindow();
+diff --git a/frontend/public/demo/blanks-page.js b/frontend/public/demo/blanks-page.js
+index 1cf3b65..6c97170 100644
+--- a/frontend/public/demo/blanks-page.js
++++ b/frontend/public/demo/blanks-page.js
+@@ -57,6 +57,13 @@
+     return item?.is_paper_certificate ? PAPER_CERTIFICATES_NAME : getTypeName(item?.blank_type);
+   }
+ 
++  // Бланк выдан дубликатом утраченной справки: номер и дата выдачи первоначального бланка.
++  function renderDuplicateOfNote(item) {
++    if (!item?.duplicate_of_full_number) return "";
++    const issuedAt = item.duplicate_of_issued_at ? ` от ${formatDate(item.duplicate_of_issued_at)}` : "";
++    return `<div class="blank-duplicate-of">Дубликат бланка ${esc(item.duplicate_of_full_number)}${esc(issuedAt)}</div>`;
++  }
++
+   function getStatusMeta(status) {
+     const map = {
+       free: { label: "Свободен", className: "free" },
+@@ -1269,7 +1276,7 @@
+                                     <tr>
+                                       <td><strong>${esc(item.full_number)}</strong></td>
+                                       <td>${esc(item.client_full_name || "—")}</td>
+-                                      <td>${esc(item.document_label || "—")}</td>
++                                      <td>${esc(item.document_label || "—")}${renderDuplicateOfNote(item)}</td>
+                                       <td>${esc(formatDateTime(item.issued_at))}</td>
+                                       <td>${esc(item.issued_by_name || "—")}</td>
+                                     </tr>
+@@ -1370,7 +1377,7 @@
+                             <td>${esc(getFormTypeName(item))}</td>
+                             <td><span class="blank-status blank-status--${meta.className}">${esc(meta.label)}</span></td>
+                             <td>${esc(item.client_full_name || "—")}</td>
+-                            <td>${esc(item.document_label || "—")}</td>
++                            <td>${esc(item.document_label || "—")}${renderDuplicateOfNote(item)}</td>
+                             <td>${esc(formatDateTime(item.issued_at))}</td>
+                             <td>${esc(item.issued_by_name || "—")}</td>
+                             <td>${esc(item.spoiled_reason || item.cancelled_reason || "—")}</td>
+diff --git a/frontend/public/demo/index.html b/frontend/public/demo/index.html
+index f55f100..2fe2803 100644
+--- a/frontend/public/demo/index.html
++++ b/frontend/public/demo/index.html
+@@ -4,7 +4,7 @@
+     <meta charset="UTF-8" />
+     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+     <title>MedCenters Demo</title>
+-    <link rel="stylesheet" href="./styles.css?v=20261205-pack-delete-two-roles-v1" />
++    <link rel="stylesheet" href="./styles.css?v=20261205-driver-duplicate-v1" />
+   </head>
+   <body>
+     <div class="app-shell">
+@@ -100,8 +100,8 @@
+     <script src="./work-status.js?v=20261108-marks-work-status-v1"></script>
+     <script src="./audit-journal.js?v=20261107-centers-fact-from-marks-v1"></script>
+     <script src="./print-agents.js?v=20261205-print-on-this-pc-v1"></script>
+-    <script src="./app.js?v=20261205-pack-delete-two-roles-v1"></script>
+-    <script src="./blanks-page.js?v=20261205-pack-delete-two-roles-v1"></script>
++    <script src="./app.js?v=20261205-driver-duplicate-v1"></script>
++    <script src="./blanks-page.js?v=20261205-driver-duplicate-v1"></script>
+     <script src="./services-page.js?v=20261030-semd-services-group-v1"></script>
+     <script src="./client-modal.js?v=20261126-driver-price-catalog-v1"></script>
+     <script src="./doctor-exam-modal.js?v=20261204-driver-chairman-no-restrictions-v1"></script>
+diff --git a/frontend/public/demo/styles.css b/frontend/public/demo/styles.css
+index d052baa..f7e5f4a 100644
+--- a/frontend/public/demo/styles.css
++++ b/frontend/public/demo/styles.css
+@@ -798,6 +798,14 @@ body[data-page="blanks"] .blanks-page__actions {
+   font-weight: 600;
+ }
+ 
++/* Бланк выдан дубликатом: под документом номер первоначального бланка. */
++.blank-duplicate-of {
++  margin-top: 2px;
++  color: #8a4b00;
++  font-size: 12px;
++  font-weight: 600;
++}
++
+ .blank-status--free {
+   background: #e7f6eb;
+   color: #1d6b36;
+@@ -5149,6 +5157,24 @@ body[data-page="dashboard"] .sketch-table__grid--row > .excel-doctor-mark {
+   padding: 2px 6px;
+ }
+ 
++/* «Печать дубликата» справки ВУ и номер первоначального бланка обращения рядом с ней. */
++.driver-print-classic__duplicate {
++  display: flex;
++  align-items: center;
++  gap: 8px;
++  margin: 0 0 9px 4px;
++}
++
++.driver-print-classic__duplicate .driver-print-classic__button--duplicate {
++  flex: none;
++  margin: 0;
++}
++
++.driver-print-classic__duplicate-note {
++  color: #3f4b57;
++  font: 700 11px/1.25 "Arial Cyr", Arial, sans-serif;
++}
++
+ .driver-print-classic__actions {
+   display: grid;
+   gap: 10px;
+diff --git a/frontend/tests/blank-pack-delete.test.mjs b/frontend/tests/blank-pack-delete.test.mjs
+index 6bf79b3..eedf408 100644
+--- a/frontend/tests/blank-pack-delete.test.mjs
++++ b/frontend/tests/blank-pack-delete.test.mjs
+@@ -231,6 +231,8 @@ function driverWindow({ remainingParts }) {
+         if (deleted && url.searchParams.get("batch_part_id") === "12") throw deletedPackError();
+         return { id: 501, series: "41", full_number: "41000501", status: "free" };
+       }
++      // В обращении справка ещё не выдана: дубликат печатать не с чего.
++      if (url.pathname === "/blanks/forms/duplicate-original") throw Object.assign(new Error("Не найдено"), { status: 404 });
+       throw new Error(`Unexpected request ${path}`);
+     },
+     openActionModal(_title, content) {
+diff --git a/frontend/tests/blanks-history.test.mjs b/frontend/tests/blanks-history.test.mjs
+index ff9b146..2b1ab5f 100644
+--- a/frontend/tests/blanks-history.test.mjs
++++ b/frontend/tests/blanks-history.test.mjs
+@@ -6,11 +6,11 @@ import vm from "node:vm";
+ 
+ const source = readFileSync(resolve(import.meta.dirname, "../public/demo/blanks-page.js"), "utf8");
+ 
+-function renderHistory({ search = "", forms = [] } = {}) {
++function renderHistory({ search = "", forms = [], tab = "history" } = {}) {
+   const window = {
+     appState: {
+       page: "blanks",
+-      blanksTab: "history",
++      blanksTab: tab,
+       blanksHistorySearch: search,
+     },
+     data: {
+@@ -114,3 +114,34 @@ test("issued blank history shows one empty search result", () => {
+   assert.match(html, /Документ с таким номером не найден/);
+   assert.doesNotMatch(html, /data-blank-history-group/);
+ });
++
++test("a duplicate blank names the original blank and its issue date", () => {
++  const forms = [
++    {
++      id: 5,
++      blank_type: "driver",
++      full_number: "41000501",
++      status: "issued",
++      client_full_name: "Иванов Иван",
++      document_label: "Справка водителя",
++      issued_at: "2026-12-05T10:00:00Z",
++      duplicate_of_form_id: 4,
++      duplicate_of_full_number: "41000123",
++      duplicate_of_issued_at: "2026-11-20T09:30:00Z",
++    },
++    {
++      id: 4,
++      blank_type: "driver",
++      full_number: "41000123",
++      status: "issued",
++      client_full_name: "Иванов Иван",
++      document_label: "Справка водителя",
++      issued_at: "2026-11-20T09:30:00Z",
++    },
++  ];
++  for (const tab of ["history", "forms"]) {
++    const html = renderHistory({ forms, tab });
++    assert.match(html, /Справка водителя<div class="blank-duplicate-of">Дубликат бланка 41000123 от 20\.11\.26<\/div>/, tab);
++    assert.equal(html.match(/blank-duplicate-of/g).length, 1, tab);
++  }
++});
+diff --git a/frontend/tests/driver-no-series-packs.test.mjs b/frontend/tests/driver-no-series-packs.test.mjs
+index d45bab4..f41eaba 100644
+--- a/frontend/tests/driver-no-series-packs.test.mjs
++++ b/frontend/tests/driver-no-series-packs.test.mjs
+@@ -45,6 +45,8 @@ function harness() {
+       if (path.startsWith("/blanks/series?")) return [{ series: null, free_count: 10 }];
+       if (path.startsWith("/blanks/batches?")) return [batch];
+       if (path.startsWith("/blanks/forms/next?")) return { id: 6727, series: null, full_number: "000006" };
++      // В обращении справка ещё не выдана: дубликат печатать не с чего.
++      if (path.startsWith("/blanks/forms/duplicate-original?")) throw Object.assign(new Error("Не найдено"), { status: 404 });
+       throw new Error(`Unexpected request ${path}`);
+     },
+     openActionModal(_title, content) {
+diff --git a/frontend/tests/print-window-manual-blank-number.test.mjs b/frontend/tests/print-window-manual-blank-number.test.mjs
+index 777b05e..491a59a 100644
+--- a/frontend/tests/print-window-manual-blank-number.test.mjs
++++ b/frontend/tests/print-window-manual-blank-number.test.mjs
+@@ -14,8 +14,9 @@ const normalize = (value) => String(value || "").trim();
+ const SERIES = "41";
+ 
+ // Окно «Печать результатов» водительской справки: строгая серия, пачка оператора выбрана.
+-function driverWindow() {
+-  const calls = [], messages = [], nodes = new Map();
++// original — первоначальный бланк обращения для «Печать дубликата»; без него сервер отвечает 404.
++function driverWindow({ original = null } = {}) {
++  const calls = [], posts = [], messages = [], warnings = [], nodes = new Map();
+   let html = "";
+   const forms = new Map();
+   const form = (id, number) => {
+@@ -26,12 +27,28 @@ function driverWindow() {
+   const batch = { id: 7, series: SERIES, number_width: 6, parts: [
+     { id: 12, part_no: 1, number_from: 501, number_to: 1000, free_count: 499, issued_count: 1 },
+   ] };
++  // Кнопки сторон без id лежат под ключом «variant:driver_front».
++  const select = (selector) => {
++    if (selector.startsWith("#")) return nodes.has(selector.slice(1)) ? [nodes.get(selector.slice(1))] : [];
++    if (selector === "[data-driver-print-variant]") return [...nodes.values()].filter((node) => node.dataset.driverPrintVariant);
++    return [];
++  };
+   const context = vm.createContext({
+-    URLSearchParams, console,
++    URLSearchParams,
++    console: { log: console.log, error: console.error, warn: (...args) => warnings.push(args) },
+     window: { localStorage: { getItem: () => "12", setItem() {}, removeItem() {} } },
+-    document: { getElementById: (id) => nodes.get(id), querySelectorAll: () => [] },
++    document: {
++      getElementById: (id) => nodes.get(id),
++      querySelectorAll: (selector) => selector.split(",").flatMap((part) => select(part.trim())),
++    },
+     appState: { auth: { userId: 5 } },
+-    data: { documentTemplatesLoaded: true },
++    data: {
++      documentTemplatesLoaded: true,
++      documentTemplates: [
++        { id: 21, file_name: "водительская лицевая.xls" },
++        { id: 22, file_name: "водительская обратн ст.xls" },
++      ],
++    },
+     BLANK_TYPE_DRIVER_MEDICAL_CERTIFICATE: "driver_medical_certificate",
+     BLANK_TYPE_LMK_MEDICAL_CERTIFICATE: "lmk_medical_certificate",
+     BLANK_TYPE_GIMS_MEDICAL_CERTIFICATE: "gims_medical_certificate",
+@@ -54,7 +71,14 @@ function driverWindow() {
+     renderPrintCenterContext: (name) => `<strong>${name}</strong>`,
+     humanizeApiError: (error) => error.message,
+     showToast: (message) => messages.push(message),
+-    apiRequest: async (path) => {
++    // Печать стороны бланка: документ формирует сервер, лист печатает агент ПК.
++    prepareVisitDoctorExamsForDocuments: async () => {},
++    registerGeneratedDocument: (result) => ({ id: result.generated_document_id, title: "Водительская справка" }),
++    printGeneratedDocumentDirectly: async () => "printed",
++    refreshDocumentWorkflowState: async () => {},
++    openDocumentTargetWindow: () => null,
++    actionModal: { classList: { add() {} } },
++    apiRequest: async (path, options = {}) => {
+       calls.push(path);
+       const url = new URL(path, "http://test");
+       if (url.pathname === "/blanks/series") return [{ series: SERIES, free_count: 499 }];
+@@ -67,6 +91,15 @@ function driverWindow() {
+       }
+       const pick = url.pathname.match(/^\/blanks\/forms\/(\d+)\/manual-pick$/);
+       if (pick) return forms.get(Number(pick[1]));
++      if (url.pathname === "/blanks/forms/duplicate-original") {
++        if (original) return original;
++        throw Object.assign(new Error("В этом обращении справка ещё не выдана"), { status: 404 });
++      }
++      if (url.pathname === "/documents/print") {
++        posts.push(JSON.parse(options.body));
++        return { generated_document_id: 900 + posts.length, message: "Отправлено на печать" };
++      }
++      if (url.pathname === "/documents/print-result") return {};
+       throw new Error(`Unexpected request ${path}`);
+     },
+     openActionModal(_title, content) {
+@@ -74,10 +107,13 @@ function driverWindow() {
+       nodes.clear();
+       for (const [, attrs] of content.matchAll(/<(?:input|button|select)\b([^>]*)>/g)) {
+         const id = attrs.match(/\bid="([^"]+)"/)?.[1];
+-        if (!id) continue;
+-        nodes.set(id, {
++        const variant = attrs.match(/\bdata-driver-print-variant="([^"]+)"/)?.[1];
++        if (!id && !variant) continue;
++        nodes.set(id || `variant:${variant}`, {
+           value: attrs.match(/\bvalue="([^"]*)"/)?.[1] ?? "",
++          title: attrs.match(/\btitle="([^"]*)"/)?.[1] ?? "",
+           disabled: /\bdisabled\b/.test(attrs),
++          dataset: variant ? { driverPrintVariant: variant } : {},
+           handlers: {},
+           addEventListener(event, handler) { this.handlers[event] = handler; },
+         });
+@@ -85,10 +121,12 @@ function driverWindow() {
+     },
+   });
+   vm.runInContext([
++    between("const RU_DATE_FORMAT_OPTIONS = {", "function formatDateTime("),
++    between("function formatApiDate(", "function joinClientName("),
++    between("const DRIVER_PRINT_VARIANTS = [", "const PREENTERED_BLANK_SERIES = ["),
+     between("function isStrictDriverBlankSeries(", "function buildServiceSeriesAbbreviation("),
+     between("function getDriverPrintSeriesPickerOptions(", "function closeDriverPrintSeriesPicker("),
+-    between("function getDriverPrintBlankParts(", "function renderDriverPrintResultPrompt("),
+-    between("function getBlankBatchPartStorageKey(", "function renderDocumentHistory("),
++    between("function getDriverPrintBlankParts(", "function renderDocumentHistory("),
+   ].join("\n"), context);
+ 
+   const number = () => nodes.get("driverBlankNumber").value;
+@@ -98,10 +136,21 @@ function driverWindow() {
+     input.handlers.input({ target: input });
+   };
+   const click = (id) => nodes.get(id).handlers.click();
++  const node = (id) => nodes.get(id);
+   const requests = (pathname) => calls.filter((path) => new URL(path, "http://test").pathname === pathname);
+-  return { context, calls, messages, html: () => html, number, type, click, requests };
++  return { context, calls, posts, messages, warnings, html: () => html, number, type, click, node, requests };
+ }
+ 
++// Справка ВУ, выданная этому обращению: серия 41, номер 000123. Сервер отдаёт время в UTC:
++// 20.11 в 21:30 UTC — это уже 21.11 по Москве.
++const ORIGINAL = {
++  id: 123,
++  series: SERIES,
++  full_number: `${SERIES}000123`,
++  status: "issued",
++  issued_at: "2026-11-20T21:30:00Z",
++};
++
+ test("в окне печати нет полей «Серия, номер, дата первоначального бланка»", async () => {
+   for (const options of [{}, { preselectedSeries: SERIES, selectedCertificateType: "095", legacyCertificateFlow: true }]) {
+     const w = driverWindow();
+@@ -111,14 +160,76 @@ test("в окне печати нет полей «Серия, номер, да
+   }
+ });
+ 
+-test("в окне печати остаётся кнопка «Печать дубликата»", async () => {
+-  // Кнопка пока без действия, но клиника попросила оставить её на месте (декабрь 2026).
++test("«Печать дубликата» неактивна, пока в обращении не выдана справка", async () => {
+   const w = driverWindow();
+   await w.context.openDriverPrintFlow();
+-  assert.match(
+-    w.html(),
+-    /<button type="button" class="driver-print-classic__button driver-print-classic__button--duplicate" disabled>Печать дубликата<\/button>/,
+-  );
++  const [lookup] = w.requests("/blanks/forms/duplicate-original");
++  assert.deepEqual(Object.fromEntries(new URL(lookup, "http://test").searchParams), {
++    blank_type: "driver_medical_certificate",
++    encounter_id: "100",
++    center_id: "3",
++  });
++  await w.click("driverFindBlank");
++  assert.equal(w.number(), "000501");
++  assert.equal(w.node("driverPrintDuplicate").disabled, true);
++  assert.equal(w.node("driverPrintDuplicate").title, "Дубликат печатают в обращении, где справка уже выдана");
++  assert.doesNotMatch(w.html(), /Первоначальный бланк/);
++  assert.deepEqual(w.warnings, [], "ответ 404 — обычный случай, консоль молчит");
++});
++
++test("«Печать дубликата» включается на новом свободном номере и называет первоначальный бланк", async () => {
++  const w = driverWindow({ original: ORIGINAL });
++  await w.context.openDriverPrintFlow();
++  assert.match(w.html(), /Первоначальный бланк: 41 000123 от 21\.11\.2026/);
++  assert.equal(w.node("driverPrintDuplicate").disabled, true, "пока номер не выбран, печатать не на чем");
++  assert.equal(w.node("driverPrintDuplicate").title, "Дубликат печатается на новом бланке: нажмите «Найти номер»");
++
++  await w.click("driverFindBlank");
++  assert.equal(w.node("driverPrintDuplicate").disabled, false);
++  assert.equal(w.node("driverPrintDuplicate").title, "Напечатать дубликат утраченной справки на выбранном новом бланке");
++
++  w.type("000700");
++  assert.equal(w.node("driverPrintDuplicate").disabled, true, "правленый номер сначала проверяют");
++});
++
++test("на самом первоначальном бланке «Печать дубликата» не включается", async () => {
++  const w = driverWindow({ original: ORIGINAL });
++  await w.context.openDriverPrintFlow();
++  w.type("000123");
++  await w.click("driverPickManualNumber");
++  assert.equal(w.number(), "000123");
++  assert.equal(w.node("driverPrintDuplicate").disabled, true);
++});
++
++test("дубликат: лицевая сторона нового бланка со ссылкой на первоначальный, затем оборот того же номера", async () => {
++  const w = driverWindow({ original: ORIGINAL });
++  await w.context.openDriverPrintFlow();
++  await w.click("driverFindBlank");
++  await w.click("driverPrintDuplicate");
++  assert.deepEqual(w.posts, [{
++    template_id: 21,
++    client_id: 10,
++    encounter_id: 100,
++    blank_form_id: 501,
++    print_variant: "driver_front",
++    duplicate_of_blank_form_id: 123,
++  }]);
++
++  // Лист проверяют, как у обычной справки, и печатают оборот.
++  assert.match(w.html(), /id="driverFrontCheckYes"/);
++  await w.click("driverFrontCheckYes");
++  assert.equal(w.requests("/documents/print-result").length, 1);
++  assert.equal(w.messages.at(-1), "Лицевая сторона подтверждена. Для второй стороны нажмите «Печатать оборот».");
++  assert.equal(w.number(), "000501");
++  assert.equal(w.node("variant:driver_back").disabled, false);
++  await w.click("variant:driver_back");
++  assert.deepEqual(w.posts[1], {
++    template_id: 22,
++    client_id: 10,
++    encounter_id: 100,
++    blank_form_id: 501,
++    print_variant: "driver_back",
++  });
+ });
+ 
+ test("«Найти номер» проверяет вписанный вручную номер и не заменяет его первым свободным", async () => {
+-- 
+2.43.0
+
