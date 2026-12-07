@@ -7,3 +7,9 @@
 `git am /путь/к/0001-blank-pack-names.patch`.
 
 Скриншоты проверки лежат в `screenshots/`.
+
+# Автообновление Главной (пункт 9)
+
+`0002-dashboard-auto-refresh.patch` — для `Zent7/vova-medcenter` поверх `main` 627ac11:
+Главная сама подтягивает новых клиентов и отметки врачей раз в 3 секунды,
+плюс кнопка «Обновить». Применить: `git am 0002-dashboard-auto-refresh.patch`.
