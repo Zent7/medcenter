@@ -1,0 +1,295 @@
+From cdae709da97e51ecf04418d69cf4b47ee564dc25 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Mon, 7 Dec 2026 19:09:59 +0000
+Subject: [PATCH] =?UTF-8?q?=D0=91=D0=BB=D0=B0=D0=BD=D0=BA=D0=B8:=20=D0=BD?=
+ =?UTF-8?q?=D0=BE=D0=BC=D0=B5=D1=80=D0=B0=20=D0=B2=D0=BD=D0=BE=D1=81=D1=8F?=
+ =?UTF-8?q?=D1=82=20=D0=B2=D1=81=D0=B5=20=D1=81=D0=BE=D1=82=D1=80=D1=83?=
+ =?UTF-8?q?=D0=B4=D0=BD=D0=B8=D0=BA=D0=B8,=20=D1=83=D0=B4=D0=B0=D0=BB?=
+ =?UTF-8?q?=D1=8F=D0=B5=D1=82=20=D1=82=D0=BE=D0=BB=D1=8C=D0=BA=D0=BE=20?=
+ =?UTF-8?q?=D0=B0=D0=B4=D0=BC=D0=B8=D0=BD?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+- Вносить номера может любой сотрудник своего медцентра: «Добавить»
+  партию, «Разбить на пачки», присвоить/изменить название пачки.
+- Удалять — «Очистить свободные», «Очистить бланки» и «Удалить пачку» —
+  может только админ. Раньше пачку мог удалить и сотрудник.
+- Сервер отвечает сотруднику 403 «Удалять пачки может только админ»
+  (_require_blank_delete_role, та же проверка, что у очистки); у
+  сотрудника кнопки «Удалить пачку» нет, в подсказке вкладки «Пачки»
+  сказано, что удаляет админ.
+- Тесты: сотрудник создаёт партию, пачку и название; удаление пачки
+  сотрудником (своего и чужого медцентра) — 403; кнопки у сотрудника нет.
+- Токен кэша blanks-page.js поднят.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01M4xgPfdgcPJngyps8NikR7
+---
+ AGENTS.md                                 |  2 +-
+ backend/app/api/v1/routes/blanks.py       | 18 +++++---
+ backend/tests/test_blank_pack_delete.py   | 54 ++++++++++++++++++-----
+ frontend/public/demo/blanks-page.js       |  8 ++--
+ frontend/public/demo/index.html           |  2 +-
+ frontend/tests/blank-pack-delete.test.mjs | 15 ++++++-
+ 6 files changed, 73 insertions(+), 26 deletions(-)
+
+diff --git a/AGENTS.md b/AGENTS.md
+index 726d57f..3104133 100644
+--- a/AGENTS.md
++++ b/AGENTS.md
+@@ -151,7 +151,7 @@ The core business feature. Entry point: `app/services/document_generator.py::gen
+ 
+ **Document context** is built in `app/services/document_context.py::build_document_context()`. It returns a `dict[str, str]` with 100+ named tokens covering client demographics, address parts, encounter details, doctor exam results, and driver license categories.
+ 
+-**Blank forms** (`app/services/blank_forms.py`): numbered medical certificate blanks issued from center-specific ranges. Once issued for a document, the same blank is reused if the document is regenerated. A batch can be split into packs (`blank_batch_parts`), one per operator; numbers outside every pack are taken as «Без пачки». Deleting a pack only sets `deleted_at`: its numbers become «Без пачки» but keep `batch_part_id`, so auto-pick (`_skip_used_numbers`) still follows each pack's own order, and a deleted pack's `part_no` is never reused (`next_part_numbers`). A print window that still names a deleted pack gets 409 and reloads its pack list. The pack only decides where «Найти номер» (and the replacement of a spoiled blank) takes the next number from: a number the operator types by hand is looked up without a pack, in every pack and outside them (`pickManualDriverBlank`, `/blanks/forms/exact` without `batch_part_id`; an empty series means a batch registered without a series), and choosing another pack never clears a typed or hand-checked number. The clinic asked for this in December 2026: the window demanded a pack before checking a typed number and wiped the number when the operator picked the wrong pack.
++**Blank forms** (`app/services/blank_forms.py`): numbered medical certificate blanks issued from center-specific ranges. Once issued for a document, the same blank is reused if the document is regenerated. A batch can be split into packs (`blank_batch_parts`), one per operator; numbers outside every pack are taken as «Без пачки». Deleting a pack only sets `deleted_at`: its numbers become «Без пачки» but keep `batch_part_id`, so auto-pick (`_skip_used_numbers`) still follows each pack's own order, and a deleted pack's `part_no` is never reused (`next_part_numbers`). A print window that still names a deleted pack gets 409 and reloads its pack list. Any employee of the centre enters numbers (adds batches, splits them into packs, names packs); deleting — clearing numbers and deleting a pack — is admin only, on the server (`_require_blank_delete_role` in `routes/blanks.py`) and in the UI (`canClearBlanks` hides the buttons). The pack only decides where «Найти номер» (and the replacement of a spoiled blank) takes the next number from: a number the operator types by hand is looked up without a pack, in every pack and outside them (`pickManualDriverBlank`, `/blanks/forms/exact` without `batch_part_id`; an empty series means a batch registered without a series), and choosing another pack never clears a typed or hand-checked number. The clinic asked for this in December 2026: the window demanded a pack before checking a typed number and wiped the number when the operator picked the wrong pack.
+ 
+ **Duplicate driver certificates** («Печать дубликата» in the ВУ print window): a lost certificate is printed again in the encounter where it was issued, front and back as usual, on a new free blank the operator finds with «Найти номер». `issue_specific_blank(duplicate_of_form_id=…)` links the new blank to the first blank of the chain (`blank_forms.duplicate_of_form_id`, so a second duplicate also points at the original); the original stays issued. The link counts only while the original is still issued to the same encounter (`duplicate_original_of`), and releasing the duplicate's number clears it. The duplicate's MIAC XML carries `isDuplicated=true` and the original's `full_number` in `duplicateId`, and the blanks history shows «Дубликат бланка N от date». The word «Дубликат» is stamped on the sheet by hand: the ВУ templates have no field for it, and adding a spec field would retire every customer copy of the template. `backend/tests/test_blank_duplicates.py` covers the rules.
+ 
+diff --git a/backend/app/api/v1/routes/blanks.py b/backend/app/api/v1/routes/blanks.py
+index e14d5d8..448fb9e 100644
+--- a/backend/app/api/v1/routes/blanks.py
++++ b/backend/app/api/v1/routes/blanks.py
+@@ -72,9 +72,17 @@ from app.services.blank_forms import (
+ 
+ router = APIRouter()
+ 
++# Вносить номера (партии, пачки, названия пачек) может любой сотрудник своего медцентра.
++# Удалять — очищать номера и удалять пачки — только админ.
+ BLANK_CLEAR_ROLE_CODES = ("admin",)
+ 
+ 
++def _require_blank_delete_role(current_user: User, detail: str) -> None:
++    role = getattr(current_user, "role", None)
++    if getattr(role, "code", "") not in BLANK_CLEAR_ROLE_CODES:
++        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=detail)
++
++
+ def _check_center_access(current_user: User, center_id: int | None) -> None:
+     if current_user.sees_all_centers:
+         return
+@@ -254,9 +262,10 @@ def delete_batch_part_endpoint(
+ ) -> BlankBatchPartDeleteResult:
+     """Удаляет пачку: её номера возвращаются в «Без пачки», выданные и история не меняются.
+ 
+-    Удалить пачку может тот, кто её создаёт: сотрудник своего медцентра и админ.
++    Удалить пачку может только админ; создают пачки и сотрудники своего медцентра.
+     """
+ 
++    _require_blank_delete_role(current_user, "Удалять пачки может только админ")
+     try:
+         part, batch = get_batch_part(db, part_id)
+     except BlankPartNotFoundError as exc:
+@@ -534,12 +543,7 @@ def release_form_endpoint(
+ 
+ 
+ def require_blank_clear_access(current_user: User = Depends(get_current_user)) -> User:
+-    role_code = current_user.role.code if current_user.role is not None else ""
+-    if role_code not in BLANK_CLEAR_ROLE_CODES:
+-        raise HTTPException(
+-            status_code=status.HTTP_403_FORBIDDEN,
+-            detail="Очищать бланки может только админ",
+-        )
++    _require_blank_delete_role(current_user, "Очищать бланки может только админ")
+     return current_user
+ 
+ 
+diff --git a/backend/tests/test_blank_pack_delete.py b/backend/tests/test_blank_pack_delete.py
+index bcb4d0d..7e0d20b 100644
+--- a/backend/tests/test_blank_pack_delete.py
++++ b/backend/tests/test_blank_pack_delete.py
+@@ -27,11 +27,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+ 
+ import app.models  # noqa: E402,F401
+ from app.api.v1.routes.blanks import (  # noqa: E402
++    create_batch_endpoint,
+     delete_batch_part_endpoint,
+     get_batches,
+     get_exact_form,
+     get_next_form,
+     rename_batch_part_endpoint,
++    split_batch_endpoint,
+ )
+ from app.db.base import Base  # noqa: E402
+ from app.models.audit_log import AuditLog  # noqa: E402
+@@ -45,7 +47,12 @@ from app.models.blank_form import (  # noqa: E402
+     BlankType,
+ )
+ from app.models.center import Center  # noqa: E402
+-from app.schemas.blank_form import BlankBatchPartNameUpdate  # noqa: E402
++from app.schemas.blank_form import (  # noqa: E402
++    BlankBatchCreate,
++    BlankBatchPartNameUpdate,
++    BlankBatchPartRange,
++    BlankBatchPartSplitRequest,
++)
+ from app.services.blank_forms import (  # noqa: E402
+     BlankPartGoneError,
+     BlankPartNotFoundError,
+@@ -66,7 +73,7 @@ DRIVER = BLANK_TYPE_DRIVER_MEDICAL_CERTIFICATE
+ MIGRATION_PATH = (
+     Path(__file__).resolve().parents[1] / "migrations" / "versions" / "20261205_0034_add_blank_batch_part_deleted_at.py"
+ )
+-ADMIN = SimpleNamespace(id=1, sees_all_centers=True, work_centers=[])
++ADMIN = SimpleNamespace(id=1, sees_all_centers=True, work_centers=[], role=SimpleNamespace(code="admin"))
+ 
+ 
+ class BlankPackDeleteTests(unittest.TestCase):
+@@ -80,7 +87,9 @@ class BlankPackDeleteTests(unittest.TestCase):
+         self.db.flush()
+         self.batch = self._batch(self.own, "41", 1, 10)
+         self.db.commit()
+-        self.operator = SimpleNamespace(id=2, sees_all_centers=False, work_centers=[self.own])
++        self.operator = SimpleNamespace(
++            id=2, sees_all_centers=False, work_centers=[self.own], role=SimpleNamespace(code="employee")
++        )
+ 
+     def tearDown(self):
+         self.db.close()
+@@ -334,7 +343,7 @@ class BlankPackDeleteTests(unittest.TestCase):
+         _first, second = self._split([(1, 5), (6, 10)], names=[None, "Иванова"])
+         self._set_status([6], BLANK_STATUS_ISSUED)
+ 
+-        response = delete_batch_part_endpoint(self.batch.id, second.id, db=self.db, current_user=self.operator)
++        response = delete_batch_part_endpoint(self.batch.id, second.id, db=self.db, current_user=ADMIN)
+ 
+         self.assertEqual(
+             (response.id, response.batch_id, response.part_no, response.name, response.free_count, response.issued_count),
+@@ -365,17 +374,40 @@ class BlankPackDeleteTests(unittest.TestCase):
+         (third,) = self._split([(1, 10)])
+         self.assertEqual(third.part_no, 3)
+ 
+-    def test_api_delete_refuses_pack_of_another_center(self):
++    def test_employee_enters_numbers_packs_and_pack_names(self):
++        batch = create_batch_endpoint(
++            BlankBatchCreate(blank_type=DRIVER, series="55", number_from=1, number_to=20, center_id=self.own.id),
++            db=self.db, current_user=self.operator,
++        )
++        self.assertEqual(batch.quantity, 20)
++        parts = split_batch_endpoint(
++            batch.id,
++            BlankBatchPartSplitRequest(parts=[BlankBatchPartRange(number_from=1, number_to=10, name="Иванова")]),
++            db=self.db, current_user=self.operator,
++        )
++        renamed = rename_batch_part_endpoint(
++            batch.id, parts[0].id, BlankBatchPartNameUpdate(name="Петрова"), db=self.db, current_user=self.operator,
++        )
++        self.assertEqual((renamed.part_no, renamed.name), (1, "Петрова"))
++
++    def test_api_delete_is_for_admin_only(self):
++        # Сотрудник вносит номера и делает пачки своего медцентра, но удалить пачку не может.
+         foreign_batch = self._batch(self.foreign, "77", 1, 10)
+         self.db.commit()
++        (own_part,) = self._split([(1, 10)])
+         (foreign_part,) = self._split([(1, 10)], batch=foreign_batch)
+ 
+-        with self.assertRaises(HTTPException) as raised:
+-            delete_batch_part_endpoint(foreign_batch.id, foreign_part.id, db=self.db, current_user=self.operator)
+-
+-        self.assertEqual(raised.exception.status_code, 403)
+-        self.db.refresh(foreign_part)
+-        self.assertIsNone(foreign_part.deleted_at)
++        for batch, part in [(self.batch, own_part), (foreign_batch, foreign_part)]:
++            with self.subTest(batch=batch.id), self.assertRaises(HTTPException) as raised:
++                delete_batch_part_endpoint(batch.id, part.id, db=self.db, current_user=self.operator)
++            self.assertEqual(raised.exception.status_code, 403)
++            self.assertEqual(raised.exception.detail, "Удалять пачки может только админ")
++            self.db.refresh(part)
++            self.assertIsNone(part.deleted_at)
++
++        delete_batch_part_endpoint(self.batch.id, own_part.id, db=self.db, current_user=ADMIN)
++        self.db.refresh(own_part)
++        self.assertIsNotNone(own_part.deleted_at)
+ 
+     def test_api_delete_refuses_pack_of_another_batch_missing_or_deleted_pack(self):
+         other_batch = self._batch(self.own, "42", 1, 10)
+diff --git a/frontend/public/demo/blanks-page.js b/frontend/public/demo/blanks-page.js
+index 6c97170..82042eb 100644
+--- a/frontend/public/demo/blanks-page.js
++++ b/frontend/public/demo/blanks-page.js
+@@ -130,8 +130,8 @@
+     }
+   }
+ 
+-  // Очистка удаляет номера медцентра без возможности вернуть, поэтому обе
+-  // кнопки очистки доступны только админу — это же проверяет бэкенд.
++  // Вносить номера (партии, пачки, названия) может любой сотрудник. Удалять — обе кнопки
++  // очистки и «Удалить пачку» — только админ; это же проверяет бэкенд.
+   function canClearBlanks() {
+     return window.appState?.auth?.roleCode === "admin";
+   }
+@@ -1445,7 +1445,7 @@
+       return '<article class="card"><h3>Пачки бланков</h3><p class="muted">В этом медцентре пачек пока нет. Нажмите «Разбить на пачки», выберите партию и номера пачек.</p></article>';
+     }
+     return `<article class="card"><h3>Пачки бланков</h3>
+-      <p class="muted">При печати выберите свою пачку в списке «Пачка оператора». Присвойте пачке название, например фамилию оператора, и её будет легко найти в этом списке. Здесь показаны все пачки текущего медцентра, включая закончившиеся. Свободные номера, не вошедшие в пачки, собраны в карточке «Без пачки»: при печати их берут пунктом «Без пачки» в том же списке. Ненужную пачку можно удалить: её свободные номера вернутся в «Без пачки».</p>
++      <p class="muted">При печати выберите свою пачку в списке «Пачка оператора». Присвойте пачке название, например фамилию оператора, и её будет легко найти в этом списке. Здесь показаны все пачки текущего медцентра, включая закончившиеся. Свободные номера, не вошедшие в пачки, собраны в карточке «Без пачки»: при печати их берут пунктом «Без пачки» в том же списке.${canClearBlanks() ? " Ненужную пачку можно удалить: её свободные номера вернутся в «Без пачки»." : " Удалить пачку может только админ."}</p>
+       <div class="blank-packs-list">${batches.flatMap((batch) => [...batch.parts.map((part) => `<section class="blank-pack-card">
+           <strong>${esc(packTitle(part))} · ${esc(getFormTypeName(batch))}</strong>
+           <span>${esc(formatBlankRange(batch, part.number_from, part.number_to))}</span>
+@@ -1454,7 +1454,7 @@
+           ${batch.comment ? `<span class="muted">${esc(batch.comment)}</span>` : ""}
+           <div class="blank-pack-card__actions">
+             <button type="button" class="ghost-button blank-pack-card__name" data-blank-pack-name="${Number(part.id)}" data-blank-pack-batch="${Number(batch.id)}">${part.name ? "Изменить название" : "Присвоить название"}</button>
+-            <button type="button" class="ghost-button danger-button" data-blank-pack-delete="${Number(part.id)}" data-blank-pack-batch="${Number(batch.id)}">Удалить пачку</button>
++            ${canClearBlanks() ? `<button type="button" class="ghost-button danger-button" data-blank-pack-delete="${Number(part.id)}" data-blank-pack-batch="${Number(batch.id)}">Удалить пачку</button>` : ""}
+           </div>
+         </section>`), renderUnassignedPackCard(batch)]).join("")}</div></article>`;
+   }
+diff --git a/frontend/public/demo/index.html b/frontend/public/demo/index.html
+index faa01ff..108cd04 100644
+--- a/frontend/public/demo/index.html
++++ b/frontend/public/demo/index.html
+@@ -101,7 +101,7 @@
+     <script src="./audit-journal.js?v=20261205-set-shift-cycle-day-v1"></script>
+     <script src="./print-agents.js?v=20261205-print-on-this-pc-v1"></script>
+     <script src="./app.js?v=20261207-journal-amount-v1"></script>
+-    <script src="./blanks-page.js?v=20261205-driver-duplicate-v1"></script>
++    <script src="./blanks-page.js?v=20261207-blank-delete-admin-v1"></script>
+     <script src="./services-page.js?v=20261030-semd-services-group-v1"></script>
+     <script src="./client-modal.js?v=20261207-microdistrict-v1"></script>
+     <script src="./doctor-exam-modal.js?v=20261204-driver-chairman-no-restrictions-v1"></script>
+diff --git a/frontend/tests/blank-pack-delete.test.mjs b/frontend/tests/blank-pack-delete.test.mjs
+index 1570c57..5d42d41 100644
+--- a/frontend/tests/blank-pack-delete.test.mjs
++++ b/frontend/tests/blank-pack-delete.test.mjs
+@@ -40,7 +40,7 @@ function element(value = "") {
+   };
+ }
+ 
+-function page({ batches = [packedBatch()], request = async () => [] } = {}) {
++function page({ batches = [packedBatch()], request = async () => [], roleCode = "admin" } = {}) {
+   const elements = new Map();
+   const error = element(), cancel = element(), submit = element();
+   const form = element();
+@@ -59,7 +59,7 @@ function page({ batches = [packedBatch()], request = async () => [] } = {}) {
+   const calls = [], messages = [], modals = [];
+   let closes = 0;
+   const window = {
+-    appState: { page: "blanks", blanksTab: "packs" },
++    appState: { page: "blanks", blanksTab: "packs", auth: { roleCode } },
+     data: { blanksLoaded: true, blanksBatches: batches, blanksTypes: [{ code: "driver", name: "Водительская" }] },
+     escapeHtml,
+     apiRequest: async (url, options) => { calls.push({ url, options }); return request(url, options); },
+@@ -86,6 +86,17 @@ test("у каждой пачки на вкладке «Пачки» есть к
+   assert.match(html, /Ненужную пачку можно удалить: её свободные номера вернутся в «Без пачки»/);
+ });
+ 
++test("сотрудник не видит «Удалить пачку», но может присвоить название и разбить на пачки", () => {
++  const html = page({ roleCode: "employee" }).window.renderBlanksPage();
++  assert.doesNotMatch(html, /data-blank-pack-delete=/);
++  assert.doesNotMatch(html, /Ненужную пачку можно удалить/);
++  assert.match(html, /Удалить пачку может только админ/);
++  assert.equal(html.match(/data-blank-pack-name=/g).length, 2);
++  assert.match(html, /data-blanks-open-split/);
++  assert.match(html, /data-blanks-add-numbers/);
++  assert.doesNotMatch(html, /data-blanks-clear/);
++});
++
+ test("удаление спрашивает подтверждение и объясняет, куда денутся номера", () => {
+   const h = page();
+   h.deleteButtons[1].handlers.click();
+-- 
+2.43.0
+
