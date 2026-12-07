@@ -1,0 +1,497 @@
+From e258b2ac6f7effb8a7850f72c3413bfb00840b38 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Mon, 7 Dec 2026 19:08:55 +0000
+Subject: [PATCH] =?UTF-8?q?=D0=90=D0=B4=D1=80=D0=B5=D1=81:=20=D0=B3=D0=BE?=
+ =?UTF-8?q?=D1=80=D0=BE=D0=B4=20=D1=81=D1=82=D0=B0=D0=B2=D0=B8=D1=82=20?=
+ =?UTF-8?q?=D1=82=D0=BE=D0=BB=D1=8C=D0=BA=D0=BE=20=D1=81=D1=83=D0=B1=D1=8A?=
+ =?UTF-8?q?=D0=B5=D0=BA=D1=82,=20=D1=80=D0=B0=D0=B9=D0=BE=D0=BD=20=D1=81?=
+ =?UTF-8?q?=D1=82=D0=B0=D0=B2=D0=B8=D1=82=20=D1=83=D0=BB=D0=B8=D1=86=D0=B0?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Раньше выбор города подставлял и район (у Санкт-Петербурга — тот, что
+сохранили последним), а в подсказке города висели районы. Теперь:
+
+- Город подставляет только субъект РФ; в подсказке города — только
+  субъект.
+- Улица, которую уже вводили в этом городе, подставляет свой район
+  (и тип улицы, если он не выбран). Новая улица убирает подставленный
+  район; район, введённый руками, не перезаписывается.
+- Подсказка улиц при выбранном городе показывает только его улицы,
+  рядом с каждой — её район.
+- Пара «город + улица → район» запоминается при сохранении карточки
+  (localStorage vova-medcenter-street-districts-v1) и берётся также
+  из адресов клиентов в базе. Одноимённые улицы разных городов не
+  путаются; без города район ставится, только если он однозначен.
+- Токен кэша client-modal.js поднят.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01M4xgPeMieZy6FDLBYardmZ
+---
+ frontend/public/demo/client-modal.js          | 194 ++++++++++++++----
+ frontend/public/demo/index.html               |   2 +-
+ frontend/tests/client-address-parse.test.mjs  |   6 +-
+ .../tests/client-street-district.test.mjs     | 171 +++++++++++++++
+ 4 files changed, 330 insertions(+), 43 deletions(-)
+ create mode 100644 frontend/tests/client-street-district.test.mjs
+
+diff --git a/frontend/public/demo/client-modal.js b/frontend/public/demo/client-modal.js
+index dabb076..16ae27b 100644
+--- a/frontend/public/demo/client-modal.js
++++ b/frontend/public/demo/client-modal.js
+@@ -36,6 +36,8 @@ const CLIENT_DRIVER_INDICATIONS = [
+   "ТС мед. изд. для компенсации потери слуха",
+ ];
+ const CLIENT_ADDRESS_STORAGE_KEY = "vova-medcenter-address-suggestions-v1";
++// Район принадлежит улице, а не городу: в одном городе улицы разных районов.
++const CLIENT_STREET_DISTRICT_STORAGE_KEY = "vova-medcenter-street-districts-v1";
+ const CLIENT_ISSUED_BY_STORAGE_KEY = "vova-medcenter-issued-by-suggestions-v1";
+ const CLIENT_RECENT_FIELDS_STORAGE_KEY = "vova-medcenter-client-recent-fields-v1";
+ const CLIENT_DEFAULT_COUNTRY = "Россия";
+@@ -107,7 +109,44 @@ function saveClientAddressSuggestion(entry = {}) {
+   const existing = loadClientAddressSuggestions().filter((item) => String(item.city || "").toLowerCase() !== city.toLowerCase());
+   window.localStorage?.setItem(CLIENT_ADDRESS_STORAGE_KEY, JSON.stringify([nextEntry, ...existing].slice(0, 60)));
+ }
+-
++
++// «г. Санкт-Петербург» и «санкт-петербург», «Ёлочная» и «Елочная» — одно и то же.
++function normalizeClientPlaceName(value = "") {
++  return String(value || "")
++    .trim()
++    .toLocaleLowerCase("ru-RU")
++    .replace(/ё/g, "е")
++    .replace(/^(г\.|город\s)\s*/, "")
++    .replace(/\s+/g, " ");
++}
++
++function loadClientStreetDistricts() {
++  try {
++    const parsed = JSON.parse(window.localStorage?.getItem(CLIENT_STREET_DISTRICT_STORAGE_KEY) || "[]");
++    return Array.isArray(parsed) ? parsed.filter((item) => item && item.street) : [];
++  } catch {
++    return [];
++  }
++}
++
++// Запоминает район улицы, когда карточку сохранили с улицей и районом.
++function saveClientStreetDistrict(entry = {}) {
++  const street = String(entry.street || "").trim();
++  const district = String(entry.district || "").trim();
++  if (!street || !district) return;
++  const nextEntry = {
++    city: String(entry.city || "").trim(),
++    streetType: String(entry.streetType || "").trim(),
++    street,
++    district,
++  };
++  const key = `${normalizeClientPlaceName(nextEntry.city)}|${normalizeClientPlaceName(street)}`;
++  const existing = loadClientStreetDistricts().filter(
++    (item) => `${normalizeClientPlaceName(item.city)}|${normalizeClientPlaceName(item.street)}` !== key,
++  );
++  window.localStorage?.setItem(CLIENT_STREET_DISTRICT_STORAGE_KEY, JSON.stringify([nextEntry, ...existing].slice(0, 400)));
++}
++
+ function loadClientIssuedBySuggestions() {
+   try {
+     const parsed = JSON.parse(window.localStorage?.getItem(CLIENT_ISSUED_BY_STORAGE_KEY) || "[]");
+@@ -446,12 +485,66 @@ function getClientAddressOptions() {
+   return Array.from(byCity.values());
+ }
+ 
++// Улицы, которые уже вводили: город, улица (без типа), тип и район. Свежие
++// сохранения идут первыми, потом адреса клиентов из базы.
++function getClientStreetOptions() {
++  const seen = new Set();
++  const result = [];
++  const add = (item) => {
++    const parsedStreet = splitClientStreetType(String(item?.street || "").trim());
++    const street = parsedStreet.name;
++    if (!street) return;
++    const city = String(item.city || "").trim();
++    const district = String(item.district || "").trim();
++    const key = `${normalizeClientPlaceName(city)}|${normalizeClientPlaceName(street)}`;
++    if (seen.has(key)) {
++      // Тот же адрес без района не прячет район, известный из другой записи.
++      const known = result.find((entry) => entry.key === key);
++      if (known && !known.district && district) known.district = district;
++      return;
++    }
++    seen.add(key);
++    result.push({ key, city, street, streetType: String(item.streetType || "").trim() || parsedStreet.type, district });
++  };
++  loadClientStreetDistricts().forEach(add);
++  loadClientAddressSuggestions().forEach(add);
++  getClientAddressSuggestionsFromClients().forEach(add);
++  return result;
++}
++
++// Район улицы в этом городе. Без города — только если у всех таких улиц
++// один и тот же район: улица Ленина есть в каждом городе.
++function findClientStreetEntry(city = "", street = "", options = getClientStreetOptions()) {
++  const streetKey = normalizeClientPlaceName(splitClientStreetType(street).name);
++  if (!streetKey) return null;
++  const sameStreet = options.filter((item) => normalizeClientPlaceName(item.street) === streetKey && item.district);
++  const cityKey = normalizeClientPlaceName(city);
++  if (cityKey) return sameStreet.find((item) => normalizeClientPlaceName(item.city) === cityKey) || null;
++  const districts = new Set(sameStreet.map((item) => normalizeClientPlaceName(item.district)));
++  return districts.size === 1 ? sameStreet[0] : null;
++}
++
++// Подсказки улиц: при выбранном городе — только его улицы, рядом их район.
++function renderClientStreetDatalistOptions(city = "", options = getClientStreetOptions()) {
++  const cityKey = normalizeClientPlaceName(city);
++  const list = cityKey ? options.filter((item) => normalizeClientPlaceName(item.city) === cityKey) : options;
++  const values = new Set();
++  return list
++    .filter((item) => {
++      const value = `${normalizeClientPlaceName(item.street)}|${cityKey ? "" : normalizeClientPlaceName(item.district)}`;
++      if (values.has(value)) return false;
++      values.add(value);
++      return true;
++    })
++    .map((item) => {
++      const label = cityKey ? item.district : [item.district, item.city].filter(Boolean).join(", ");
++      return `<option value="${escapeHtml(item.street)}">${escapeHtml(label)}</option>`;
++    })
++    .join("");
++}
++
+ function renderClientAddressDatalists() {
+   const options = getClientAddressOptions();
+-  const streetOptions = [...loadClientAddressSuggestions(), ...getClientAddressSuggestionsFromClients()]
+-    .map((item) => splitClientStreetType(String(item.street || "").trim()).name)
+-    .filter(Boolean)
+-    .filter((value, index, list) => list.indexOf(value) === index);
+   const subjectOptions = getClientAddressFieldOptions("subject");
+   const districtOptions = getClientAddressFieldOptions("district");
+   const issuedByOptions = getClientIssuedByOptions();
+@@ -465,7 +558,7 @@ function renderClientAddressDatalists() {
+     </datalist>
+ 
+     <datalist id="clientCitySuggestions">
+-      ${options.map((item) => `<option value="${escapeHtml(item.city)}">${escapeHtml([item.subject, item.district].filter(Boolean).join(", "))}</option>`).join("")}
++      ${options.map((item) => `<option value="${escapeHtml(item.city)}">${escapeHtml(item.subject || "")}</option>`).join("")}
+     </datalist>
+ 
+     <datalist id="clientSubjectSuggestions">
+@@ -477,7 +570,7 @@ function renderClientAddressDatalists() {
+     </datalist>
+ 
+     <datalist id="clientStreetSuggestions">
+-      ${streetOptions.map((street) => `<option value="${escapeHtml(street)}"></option>`).join("")}
++      ${renderClientStreetDatalistOptions()}
+     </datalist>
+ 
+     <datalist id="clientIssuedBySuggestions">
+@@ -511,39 +604,54 @@ function bindClientAddressAutocomplete(form, { defaultCountry = true } = {}) {
+     countryInput.value = CLIENT_DEFAULT_COUNTRY;
+   }
+ 
+-  // Регион и район, набранные руками, город не перезаписывает: раньше
+-  // подсказка для Санкт-Петербурга стирала введённый район.
+-  [subjectInput, districtInput].forEach((input) => {
+-    input.addEventListener("input", () => {
+-      delete input.dataset.autofilled;
+-    });
+-  });
+-
+-  const applyPreset = () => {
+-    const city = String(cityInput.value || "").trim().toLowerCase();
+-    const preset = getClientAddressOptions().find((item) => String(item.city || "").trim().toLowerCase() === city);
+-    if (!preset) {
+-      if (subjectInput.dataset.autofilled === "true") subjectInput.value = "";
+-      if (districtInput.dataset.autofilled === "true") districtInput.value = "";
+-      delete subjectInput.dataset.autofilled;
+-      delete districtInput.dataset.autofilled;
+-      return;
+-    }
+-
+-    [
+-      [subjectInput, preset.subject],
+-      [districtInput, preset.district],
+-    ].forEach(([input, value]) => {
+-      if (String(input.value || "").trim() && input.dataset.autofilled !== "true") return;
+-      input.value = value || "";
+-      input.dataset.autofilled = "true";
+-    });
+-  };
+-
+-  cityInput.addEventListener("input", applyPreset);
+-  cityInput.addEventListener("change", applyPreset);
+-  cityInput.addEventListener("blur", applyPreset);
+-
++  // Регион и район, набранные руками, подсказка не перезаписывает: раньше
++  // подсказка для Санкт-Петербурга стирала введённый район.  [subjectInput, districtInput].forEach((input) => {    input.addEventListener("input", () => {      delete input.dataset.autofilled;    });  });  // Город подставляет только субъект РФ. Район зависит от улицы, а не от
++  // города: у Санкт-Петербурга их десятки.
++  const applyCitySubject = () => {
++    const city = normalizeClientPlaceName(cityInput.value);
++    const preset = city ? getClientAddressOptions().find((item) => normalizeClientPlaceName(item.city) === city) : null;
++    if (!preset?.subject) {
++      if (subjectInput.dataset.autofilled === "true") subjectInput.value = "";      delete subjectInput.dataset.autofilled;      return;    }    if (String(subjectInput.value || "").trim() && subjectInput.dataset.autofilled !== "true") return;
++    subjectInput.value = preset.subject;
++    subjectInput.dataset.autofilled = "true";
++  };  // Улица, которую уже вводили в этом городе, ставит свой район (и тип улицы,
++  // если он не выбран).
++  const streetInput = form.elements.street;
++  const streetTypeInput = form.elements.streetType;
++  const streetDatalist = form.querySelector("#clientStreetSuggestions");
++  const streetOptions = getClientStreetOptions();
++  const applyStreetDistrict = () => {
++    if (!streetInput) return;
++    const entry = findClientStreetEntry(cityInput.value, streetInput.value, streetOptions);
++    if (!entry) {
++      if (districtInput.dataset.autofilled === "true") districtInput.value = "";
++      delete districtInput.dataset.autofilled;
++      return;
++    }
++    if (!String(districtInput.value || "").trim() || districtInput.dataset.autofilled === "true") {
++      districtInput.value = entry.district;
++      districtInput.dataset.autofilled = "true";
++    }
++    if (streetTypeInput && !streetTypeInput.value && entry.streetType) {
++      const hasOption = Array.from(streetTypeInput.options || []).some((option) => option.value === entry.streetType);
++      if (hasOption) streetTypeInput.value = entry.streetType;
++    }
++  };
++  const refreshStreetDatalist = () => {
++    if (streetDatalist) streetDatalist.innerHTML = renderClientStreetDatalistOptions(cityInput.value, streetOptions);
++  };
++  const onCityChange = () => {
++    applyCitySubject();
++    refreshStreetDatalist();
++    applyStreetDistrict();
++  };
++  cityInput.addEventListener("input", onCityChange);
++  cityInput.addEventListener("change", onCityChange);
++  cityInput.addEventListener("blur", onCityChange);
++  streetInput?.addEventListener("input", applyStreetDistrict);
++  streetInput?.addEventListener("change", applyStreetDistrict);
++  refreshStreetDatalist();
++
+   const saveCurrentAddress = () => {
+     saveClientAddressSuggestion({
+       subject: form.elements.subject?.value,
+@@ -1869,6 +1977,12 @@ function openClientModal(clientId = null, options = {}) {
+         city: formData.get("city"),
+         street: splitClientStreetType(streetValue).name,
+       });
++      saveClientStreetDistrict({
++        city: formData.get("city"),
++        streetType: splitClientStreetType(streetValue).type,
++        street: splitClientStreetType(streetValue).name,
++        district: formData.get("district"),
++      });
+       saveClientIssuedBySuggestion(formData.get("issuedBy"));
+       rememberClientRecentFields({
+         documentType: formData.get("documentType"),
+diff --git a/frontend/public/demo/index.html b/frontend/public/demo/index.html
+index faa01ff..859ae80 100644
+--- a/frontend/public/demo/index.html
++++ b/frontend/public/demo/index.html
+@@ -103,7 +103,7 @@
+     <script src="./app.js?v=20261207-journal-amount-v1"></script>
+     <script src="./blanks-page.js?v=20261205-driver-duplicate-v1"></script>
+     <script src="./services-page.js?v=20261030-semd-services-group-v1"></script>
+-    <script src="./client-modal.js?v=20261207-microdistrict-v1"></script>
++    <script src="./client-modal.js?v=20261207-street-district-v1"></script>
+     <script src="./doctor-exam-modal.js?v=20261204-driver-chairman-no-restrictions-v1"></script>
+   </body>
+ </html>
+diff --git a/frontend/tests/client-address-parse.test.mjs b/frontend/tests/client-address-parse.test.mjs
+index b2bd2d2..e2b15c0 100644
+--- a/frontend/tests/client-address-parse.test.mjs
++++ b/frontend/tests/client-address-parse.test.mjs
+@@ -164,8 +164,10 @@ test("карточка клиента собирает адрес с типом
+   assert.match(modalSource, /<span>Тип улицы<\/span>\s*<select name="streetType">/);
+ });
+ 
+-test("автозаполнение по городу не стирает район и регион, набранные руками", () => {
+-  assert.match(modalSource, /if \(String\(input\.value \|\| ""\)\.trim\(\) && input\.dataset\.autofilled !== "true"\) return;/);
++test("автозаполнение не стирает район и регион, набранные руками", () => {
++  // Город ставит только регион, улица — район; поведение проверяет client-street-district.test.mjs.
++  assert.match(modalSource, /if \(String\(subjectInput\.value \|\| ""\)\.trim\(\) && subjectInput\.dataset\.autofilled !== "true"\) return;/);
++  assert.match(modalSource, /if \(!String\(districtInput\.value \|\| ""\)\.trim\(\) \|\| districtInput\.dataset\.autofilled === "true"\) \{/);
+ });
+ 
+ test("амбулаторный лист разбирает адрес со страной тем же кодом", () => {
+diff --git a/frontend/tests/client-street-district.test.mjs b/frontend/tests/client-street-district.test.mjs
+new file mode 100644
+index 0000000..e2c8929
+--- /dev/null
++++ b/frontend/tests/client-street-district.test.mjs
+@@ -0,0 +1,171 @@
++import assert from "node:assert/strict";
++import { readFileSync } from "node:fs";
++import test from "node:test";
++import vm from "node:vm";
++import { fileURLToPath } from "node:url";
++import { dirname, resolve } from "node:path";
++
++// Город подставляет только субъект РФ, район подставляет улица, которую уже
++// вводили в этом городе (пункт 5 клиники, декабрь 2026).
++
++const testDir = dirname(fileURLToPath(import.meta.url));
++const modalSource = readFileSync(resolve(testDir, "../public/demo/client-modal.js"), "utf8");
++
++function createContext(storage = {}, clients = []) {
++  const store = new Map(Object.entries(storage).map(([key, value]) => [key, JSON.stringify(value)]));
++  const context = vm.createContext({
++    console,
++    window: {
++      localStorage: {
++        getItem: (key) => (store.has(key) ? store.get(key) : null),
++        setItem: (key, value) => store.set(key, String(value)),
++      },
++    },
++    data: { backendClients: clients, clients: [] },
++    escapeHtml: (value) => String(value ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/"/g, "&quot;"),
++  });
++  vm.runInContext(modalSource, context);
++  return { context, store };
++}
++
++function createInput(value = "") {
++  const listeners = {};
++  return {
++    value,
++    dataset: {},
++    addEventListener(type, handler) {
++      (listeners[type] ||= []).push(handler);
++    },
++    type(nextValue) {
++      this.value = nextValue;
++      (listeners.input || []).forEach((handler) => handler());
++      (listeners.change || []).forEach((handler) => handler());
++    },
++  };
++}
++
++function createForm(streetTypes = ["ул.", "пр.", "мкр."]) {
++  const elements = {
++    country: createInput("Россия"),
++    subject: createInput(),
++    district: createInput(),
++    city: createInput(),
++    street: createInput(),
++    streetType: { value: "", options: [{ value: "" }, ...streetTypes.map((value) => ({ value }))] },
++  };
++  const datalist = { innerHTML: "" };
++  return {
++    elements,
++    datalist,
++    querySelector: (selector) => (selector === "#clientStreetSuggestions" ? datalist : null),
++  };
++}
++
++const savedStreets = {
++  "vova-medcenter-street-districts-v1": [
++    { city: "Санкт-Петербург", streetType: "пр.", street: "Невский", district: "Центральный район" },
++    { city: "Санкт-Петербург", streetType: "ул.", street: "Ленина", district: "Петроградский район" },
++    { city: "Кудрово", streetType: "ул.", street: "Ленина", district: "Всеволожский район" },
++  ],
++};
++
++test("город ставит только субъект РФ, район остаётся пустым", () => {
++  const { context } = createContext({
++    // Старое сохранение «город → район» больше не подставляет район.
++    "vova-medcenter-address-suggestions-v1": [
++      { city: "Санкт-Петербург", subject: "Санкт-Петербург", district: "Пушкинский район", street: "" },
++    ],
++  });
++  const form = createForm();
++  context.bindClientAddressAutocomplete(form);
++  form.elements.city.type("Кудрово");
++  assert.equal(form.elements.subject.value, "Ленинградская область");
++  assert.equal(form.elements.district.value, "");
++  form.elements.city.type("Санкт-Петербург");
++  assert.equal(form.elements.subject.value, "Санкт-Петербург");
++  assert.equal(form.elements.district.value, "");
++});
++
++test("подсказка города показывает только субъект, без районов", () => {
++  const { context } = createContext();
++  const html = context.renderClientAddressDatalists();
++  const cityList = html.slice(html.indexOf('id="clientCitySuggestions"'), html.indexOf('id="clientSubjectSuggestions"'));
++  assert.match(cityList, /<option value="Кудрово">Ленинградская область<\/option>/);
++  assert.doesNotMatch(cityList, /район/);
++});
++
++test("знакомая улица ставит сохранённый район и тип улицы", () => {
++  const { context } = createContext(savedStreets);
++  const form = createForm();
++  context.bindClientAddressAutocomplete(form);
++  form.elements.city.type("Санкт-Петербург");
++  form.elements.street.type("Невский");
++  assert.equal(form.elements.district.value, "Центральный район");
++  assert.equal(form.elements.streetType.value, "пр.");
++  // Другая улица того же города — её район.
++  form.elements.street.type("ленина");
++  assert.equal(form.elements.district.value, "Петроградский район");
++  // Новая улица убирает подставленный район.
++  form.elements.street.type("Садовая");
++  assert.equal(form.elements.district.value, "");
++});
++
++test("одноимённая улица другого города берёт район своего города", () => {
++  const { context } = createContext(savedStreets);
++  const form = createForm();
++  context.bindClientAddressAutocomplete(form);
++  form.elements.city.type("Кудрово");
++  form.elements.street.type("Ленина");
++  assert.equal(form.elements.district.value, "Всеволожский район");
++  form.elements.city.type("Санкт-Петербург");
++  assert.equal(form.elements.district.value, "Петроградский район");
++  form.elements.city.type("Мурино");
++  assert.equal(form.elements.district.value, "");
++});
++
++test("район, введённый руками, улица не перезаписывает", () => {
++  const { context } = createContext(savedStreets);
++  const form = createForm();
++  context.bindClientAddressAutocomplete(form);
++  form.elements.city.type("Санкт-Петербург");
++  form.elements.district.type("Адмиралтейский район");
++  form.elements.street.type("Невский");
++  assert.equal(form.elements.district.value, "Адмиралтейский район");
++});
++
++test("подсказки улиц — улицы выбранного города с их районом", () => {
++  const { context } = createContext(savedStreets);
++  const form = createForm();
++  context.bindClientAddressAutocomplete(form);
++  form.elements.city.type("Санкт-Петербург");
++  assert.match(form.datalist.innerHTML, /<option value="Невский">Центральный район<\/option>/);
++  assert.match(form.datalist.innerHTML, /<option value="Ленина">Петроградский район<\/option>/);
++  assert.doesNotMatch(form.datalist.innerHTML, /Всеволожский/);
++});
++
++test("район улицы берётся и из адресов клиентов в базе", () => {
++  const { context } = createContext({}, [
++    { registration: "Россия, г. Санкт-Петербург, Пушкинский район, г. Пушкин, ул. Московская, д. 5" },
++    { registration: "Россия, Санкт-Петербург, Выборгский район, Санкт-Петербург, пр. Энгельса, д. 10, кв. 4" },
++  ]);
++  const form = createForm();
++  context.bindClientAddressAutocomplete(form);
++  form.elements.city.type("Санкт-Петербург");
++  form.elements.street.type("Энгельса");
++  assert.equal(form.elements.district.value, "Выборгский район");
++  assert.equal(form.elements.streetType.value, "пр.");
++});
++
++test("сохранение карточки запоминает район улицы в её городе", () => {
++  const { context, store } = createContext(savedStreets);
++  context.saveClientStreetDistrict({ city: "Санкт-Петербург", streetType: "ул.", street: "Ленина", district: "Выборгский район" });
++  context.saveClientStreetDistrict({ city: "Санкт-Петербург", street: "Садовая", district: "" });
++  const saved = JSON.parse(store.get("vova-medcenter-street-districts-v1"));
++  assert.equal(saved.length, 3);
++  assert.deepEqual({ ...saved[0] }, { city: "Санкт-Петербург", streetType: "ул.", street: "Ленина", district: "Выборгский район" });
++  assert.equal(context.findClientStreetEntry("г. Санкт-Петербург", "Ленина").district, "Выборгский район");
++  assert.equal(context.findClientStreetEntry("Кудрово", "Ленина").district, "Всеволожский район");
++  // Без города одноимённые улицы разных районов не угадываются.
++  assert.equal(context.findClientStreetEntry("", "Ленина"), null);
++  assert.equal(context.findClientStreetEntry("", "Невский").district, "Центральный район");
++});
+-- 
+2.43.0
+
