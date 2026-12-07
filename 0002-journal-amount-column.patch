@@ -1,0 +1,366 @@
+From 8f651bee5fda338fb3e5f5b23c62c7630f3471c1 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Mon, 7 Dec 2026 19:00:52 +0000
+Subject: [PATCH] =?UTF-8?q?=D0=96=D1=83=D1=80=D0=BD=D0=B0=D0=BB:=20=D1=81?=
+ =?UTF-8?q?=D1=82=D0=BE=D0=BB=D0=B1=D0=B5=D1=86=20=C2=AB=D0=A1=D1=83=D0=BC?=
+ =?UTF-8?q?=D0=BC=D0=B0=C2=BB=20=D1=81=20=D0=BF=D0=BE=D0=B4=D1=81=D0=B2?=
+ =?UTF-8?q?=D0=B5=D1=82=D0=BA=D0=BE=D0=B9=20=D1=80=D0=B0=D1=81=D1=85=D0=BE?=
+ =?UTF-8?q?=D0=B6=D0=B4=D0=B5=D0=BD=D0=B8=D1=8F=20=D1=81=20=D0=BF=D1=80?=
+ =?UTF-8?q?=D0=B0=D0=B9=D1=81=D0=BE=D0=BC?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+В конце таблицы на главной — сумма, которую оператор указал в обращении.
+Красным, когда она не совпадает с ценой услуг по «Услугам» (водительская
+4000 ₽, а оператор поставил 2000 ₽); в подсказке — обе суммы.
+
+- Цена по прайсу считается по тем же правилам, что подставляют цену в
+  карточке клиента: водительская — по категориям, при лишении прав —
+  цена «Водительской после лишения»; остальные — цена услуги.
+- Пока услуги или отметки обращения не загрузились, сумма показывается
+  без подсветки. У строки без обращения столбец пустой.
+- Токены кэша app.js и styles.css подняты.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01M4xgPeVCbcLgMCQwo95Pg8
+---
+ frontend/public/demo/app.js                   |  74 +++++++++
+ frontend/public/demo/index.html               |   4 +-
+ frontend/public/demo/styles.css               |  17 ++-
+ frontend/tests/journal-amount-column.test.mjs | 142 ++++++++++++++++++
+ 4 files changed, 234 insertions(+), 3 deletions(-)
+ create mode 100644 frontend/tests/journal-amount-column.test.mjs
+
+diff --git a/frontend/public/demo/app.js b/frontend/public/demo/app.js
+index 6a960bb..da1930b 100644
+--- a/frontend/public/demo/app.js
++++ b/frontend/public/demo/app.js
+@@ -520,6 +520,7 @@ const columnKeys = [
+   "position",
+   "workPlace",
+   "agent",
++  "amount",
+ ];
+ 
+ const doctorRoleByExcelColumn = {
+@@ -1710,6 +1711,63 @@ function calculateVisitAmountByIds(serviceIds = [], serviceDetails = {}) {
+   }, 0);
+ }
+ 
++// Цена услуги по «Услугам», без того, что оператор вписал в обращение. У водительской
++// справки цена зависит от категорий, а при лишении прав это цена «Водительской после
++// лишения» — те же правила, что подставляют цену в карточке клиента.
++function getServiceCatalogPrice(service, detail = {}) {
++  if (!service) return null;
++  const normalizedName = String(service.name || "").trim().toLowerCase();
++  const isRevocationService = typeof LICENSE_REVOCATION_SERVICE_NAMES !== "undefined"
++    && LICENSE_REVOCATION_SERVICE_NAMES.includes(normalizedName);
++  if (isDriverService(service) && !isRevocationService) {
++    if (detail.licenseRevoked && typeof getLicenseRevocationPrice === "function") {
++      return Number(getLicenseRevocationPrice());
++    }
++    const categories = normalizeDriverCategories(detail.categories || []);
++    if (categories.length) return getDriverCategoryPrice(categories);
++  }
++  return Number(service.price || 0);
++}
++
++// Сумма обращения по прайсу. null — посчитать нельзя (услуги не загружены или
++// какой-то услуги нет в справочнике), тогда сумму в журнале не подсвечиваем.
++function calculateVisitCatalogAmount(serviceIds = [], serviceDetails = {}) {
++  if (!serviceIds.length) return null;
++  let total = 0;
++  for (const serviceId of serviceIds) {
++    const service = getServiceById(serviceId);
++    if (!service) return null;
++    total += getServiceCatalogPrice(service, serviceDetails[String(serviceId)] || {});
++  }
++  return roundMoney(total);
++}
++
++// Столбец «Сумма» журнала: сколько оператор указал в обращении. Красным, когда
++// сумма не совпадает с ценой услуг по прайсу (например, водительская 4000 ₽, а
++// оператор поставил 2000 ₽).
++function getDashboardAmountMark(amount, catalogAmount) {
++  if (amount === null || amount === undefined || amount === "") return null;
++  const value = roundMoney(amount);
++  if (!Number.isFinite(value)) return null;
++  const mismatch = catalogAmount !== null && catalogAmount !== undefined
++    && Math.abs(value - roundMoney(catalogAmount)) >= 0.01;
++  return { value, catalogAmount: catalogAmount ?? null, mismatch };
++}
++
++function formatRubles(value) {
++  return `${Number(value || 0).toLocaleString("ru-RU")} ₽`;
++}
++
++function renderDashboardAmountCell(mark) {
++  if (!mark) return '<span class="dashboard-amount"></span>';
++  const title = mark.mismatch
++    ? `Указано ${formatRubles(mark.value)}, по прайсу ${formatRubles(mark.catalogAmount)}`
++    : mark.catalogAmount !== null
++      ? "Совпадает с ценой по прайсу"
++      : "";
++  return `<span class="dashboard-amount${mark.mismatch ? " dashboard-amount--mismatch" : ""}" title="${escapeHtml(title)}">${escapeHtml(formatRubles(mark.value))}</span>`;
++}
++
+ function roundMoney(value) {
+   return Math.round((Number(value) || 0) * 100) / 100;
+ }
+@@ -6726,10 +6784,24 @@ function buildExcelRows(clients) {
+       position: client.profession || "",
+       workPlace: client.workPlace || "",
+       agent: client.agent || "",
++      amount: getDashboardRowAmountMark(client, localVisit, currentVisit),
+     };
+   });
+ }
+ 
++// Сумма строки журнала. Своё обращение в памяти свежее строки с сервера (оператор
++// мог только что поменять сумму). Цену по прайсу считаем только по настоящему
++// обращению: у запасного набора услуг клиента нет категорий справки.
++function getDashboardRowAmountMark(client, localVisit, currentVisit) {
++  if (!client.encounterId && !localVisit) return null;
++  const amount = localVisit ? localVisit.amount : client.rawApiClient?.total_amount;
++  const pricedVisit = localVisit || (currentVisit?.backendId ? currentVisit : null);
++  const catalogAmount = pricedVisit && data.serverServicesLoaded
++    ? calculateVisitCatalogAmount(getSelectedVisitServiceIds(pricedVisit), getVisitServiceDetails(pricedVisit))
++    : null;
++  return getDashboardAmountMark(amount, catalogAmount);
++}
++
+ function renderDoctorButton(label, selectedClient) {
+   const doctorRoleId = getDoctorRoleIdByLabel(label);
+   const status = selectedClient && doctorRoleId
+@@ -7090,6 +7162,7 @@ function renderSketchHome() {
+     "Должность",
+     "Место работы",
+     "Агент",
++    "Сумма",
+   ];
+   const tableLoading =
+     data.backendSearchLoading ||
+@@ -7239,6 +7312,7 @@ function renderSketchHome() {
+                           <span>${renderDashboardCopyCell(row.position, "должность", "Должность скопирована")}</span>
+                           <span>${renderDashboardCopyCell(row.workPlace, "место работы", "Место работы скопировано")}</span>
+                           <span>${escapeHtml(row.agent)}</span>
++                          ${renderDashboardAmountCell(row.amount)}
+                         </button>
+                       `,
+                     )
+diff --git a/frontend/public/demo/index.html b/frontend/public/demo/index.html
+index 0658bdb..19ce182 100644
+--- a/frontend/public/demo/index.html
++++ b/frontend/public/demo/index.html
+@@ -4,7 +4,7 @@
+     <meta charset="UTF-8" />
+     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+     <title>MedCenters Demo</title>
+-    <link rel="stylesheet" href="./styles.css?v=20261205-set-shift-cycle-day-v1" />
++    <link rel="stylesheet" href="./styles.css?v=20261207-journal-amount-v1" />
+   </head>
+   <body>
+     <div class="app-shell">
+@@ -100,7 +100,7 @@
+     <script src="./work-status.js?v=20261108-marks-work-status-v1"></script>
+     <script src="./audit-journal.js?v=20261205-set-shift-cycle-day-v1"></script>
+     <script src="./print-agents.js?v=20261205-print-on-this-pc-v1"></script>
+-    <script src="./app.js?v=20261205-driver-duplicate-v1"></script>
++    <script src="./app.js?v=20261207-journal-amount-v1"></script>
+     <script src="./blanks-page.js?v=20261205-driver-duplicate-v1"></script>
+     <script src="./services-page.js?v=20261030-semd-services-group-v1"></script>
+     <script src="./client-modal.js?v=20261126-driver-price-catalog-v1"></script>
+diff --git a/frontend/public/demo/styles.css b/frontend/public/demo/styles.css
+index e49ee2e..3b4b01d 100644
+--- a/frontend/public/demo/styles.css
++++ b/frontend/public/demo/styles.css
+@@ -37,6 +37,7 @@
+   --excel-col-position: clamp(110px, 7.2vw, 150px);
+   --excel-col-workPlace: clamp(116px, 7.4vw, 160px);
+   --excel-col-agent: clamp(110px, 7vw, 150px);
++  --excel-col-amount: clamp(84px, 5.4vw, 110px);
+   --dashboard-shell-sticky-top: 44px;
+   --dashboard-doctors-sticky-height: 43px;
+   --dashboard-sticky-offset: 0px;
+@@ -2703,7 +2704,8 @@ body[data-page="blanks"] .blanks-page__actions {
+     var(--excel-col-note)
+     var(--excel-col-position)
+     var(--excel-col-workPlace)
+-    var(--excel-col-agent);
++    var(--excel-col-agent)
++    var(--excel-col-amount);
+   align-items: stretch;
+ }
+ 
+@@ -2927,6 +2929,19 @@ body[data-page="dashboard"] .sketch-table__grid--row > .excel-doctor-mark {
+   font-weight: 700;
+ }
+ 
++/* Сумма обращения в журнале. Красная — не совпадает с ценой услуг по прайсу. */
++.sketch-table__grid--row > .dashboard-amount {
++  justify-content: flex-end;
++  font-variant-numeric: tabular-nums;
++}
++
++.sketch-table__grid--row > .dashboard-amount--mismatch,
++.sketch-table__grid--active > .dashboard-amount--mismatch {
++  background: #fde2e1;
++  color: #b42318;
++  font-weight: 800;
++}
++
+ .sketch-table__grid--skeleton {
+   cursor: default;
+   pointer-events: none;
+diff --git a/frontend/tests/journal-amount-column.test.mjs b/frontend/tests/journal-amount-column.test.mjs
+new file mode 100644
+index 0000000..79979b1
+--- /dev/null
++++ b/frontend/tests/journal-amount-column.test.mjs
+@@ -0,0 +1,142 @@
++// Столбец «Сумма» в конце журнала: сумма, которую оператор указал в обращении.
++// Красным — когда она не совпадает с ценой услуг по прайсу («Услуги»): водительская
++// стоит 4000 ₽, а оператор поставил 2000 ₽.
++import assert from "node:assert/strict";
++import { readFileSync } from "node:fs";
++import { dirname, resolve } from "node:path";
++import test from "node:test";
++import { fileURLToPath } from "node:url";
++import vm from "node:vm";
++
++const testDir = dirname(fileURLToPath(import.meta.url));
++const appSource = readFileSync(resolve(testDir, "../public/demo/app.js"), "utf8");
++const stylesSource = readFileSync(resolve(testDir, "../public/demo/styles.css"), "utf8");
++
++function sourceBetween(startMarker, endMarker) {
++  const start = appSource.indexOf(startMarker);
++  const end = appSource.indexOf(endMarker, start);
++  assert.notEqual(start, -1, `Missing source marker: ${startMarker}`);
++  assert.notEqual(end, -1, `Missing source marker: ${endMarker}`);
++  return appSource.slice(start, end);
++}
++
++const DRIVER = { backendId: 1, name: "Водительская справка", price: 3500, legacySourceId: 8 };
++const LMK = { backendId: 2, name: "ЛМК", price: 1200, legacySourceId: 50 };
++const REVOKED = { backendId: 3, name: "Водительская после лишения", price: 1500 };
++
++function loadAmountHelpers({ serverServices = [DRIVER, LMK, REVOKED], serverServicesLoaded = true } = {}) {
++  const context = vm.createContext({
++    data: { serverServices, serverServicesLoaded },
++    escapeHtml: (value) => String(value ?? ""),
++    LICENSE_REVOCATION_SERVICE_NAMES: ["водительская после лишения", "ву после лишения"],
++    getLicenseRevocationPrice: () => 1500,
++    // Категории: B — 3500 ₽, с C/D — 4000 ₽, как getDriverCategoryPrice.
++    normalizeDriverCategories: (value) => (Array.isArray(value) ? value : []),
++    getDriverCategoryPrice: (categories) =>
++      categories.length ? (categories.some((item) => ["C", "D"].includes(item)) ? 4000 : 3500) : 0,
++  });
++  vm.runInContext(
++    [
++      "const DRIVER_SERVICE_LEGACY_IDS = new Set([8, 29]);",
++      sourceBetween("function getServiceById(", "function getSortedServiceGroups"),
++      sourceBetween("// Цена услуги по «Услугам»", "function getVisitPaymentTotals"),
++      sourceBetween("function isDriverService(", "\n}\n") + "\n}\n",
++      sourceBetween("// Сумма строки журнала.", "function renderDoctorButton"),
++      "this.getDashboardRowAmountMark = getDashboardRowAmountMark;",
++      "this.renderDashboardAmountCell = renderDashboardAmountCell;",
++    ].join("\n"),
++    context,
++  );
++  return context;
++}
++
++function serverRow(totalAmount, encounterId = 10) {
++  return { id: 5, encounterId, rawApiClient: { total_amount: totalAmount } };
++}
++
++function statusVisit(serviceIds, serviceDetails = {}) {
++  return { backendId: 10, serviceIds, serviceDetails };
++}
++
++test("столбец «Сумма» стоит последним в журнале и в сетке таблицы", () => {
++  const keys = sourceBetween("const columnKeys = [", "];");
++  assert.match(keys, /"agent",\s*"amount",\s*$/);
++  const columns = sourceBetween("  const excelColumns = [", "];");
++  assert.match(columns, /"Агент",\s*"Сумма",\s*$/);
++  assert.match(stylesSource, /var\(--excel-col-agent\)\s*var\(--excel-col-amount\);/);
++  assert.match(stylesSource, /--excel-col-amount:/);
++  const rowTemplate = sourceBetween("<span>${escapeHtml(row.agent)}</span>", "</button>");
++  assert.match(rowTemplate, /renderDashboardAmountCell\(row\.amount\)/);
++});
++
++test("водительская 4000 ₽ по прайсу, а оператор поставил 2000 ₽ — сумма красная", () => {
++  const app = loadAmountHelpers();
++  const mark = app.getDashboardRowAmountMark(
++    serverRow("2000.00"),
++    null,
++    statusVisit(["1"], { 1: { categories: ["B", "C"], unitPrice: 2000 } }),
++  );
++  assert.equal(mark.value, 2000);
++  assert.equal(mark.catalogAmount, 4000);
++  assert.equal(mark.mismatch, true);
++  const html = app.renderDashboardAmountCell(mark);
++  assert.match(html, /dashboard-amount--mismatch/);
++  assert.match(html, /по прайсу 4/);
++});
++
++test("сумма по прайсу не подсвечивается", () => {
++  const app = loadAmountHelpers();
++  const mark = app.getDashboardRowAmountMark(
++    serverRow("3500.00"),
++    null,
++    statusVisit(["1"], { 1: { categories: ["B"], unitPrice: 3500 } }),
++  );
++  assert.equal(mark.mismatch, false);
++  assert.doesNotMatch(app.renderDashboardAmountCell(mark), /dashboard-amount--mismatch/);
++});
++
++test("несколько услуг в обращении сравниваются по сумме их цен", () => {
++  const app = loadAmountHelpers();
++  const visit = statusVisit(["1", "2"], { 1: { categories: ["B"] }, 2: {} });
++  assert.equal(app.getDashboardRowAmountMark(serverRow(4700), null, visit).mismatch, false);
++  assert.equal(app.getDashboardRowAmountMark(serverRow(4000), null, visit).mismatch, true);
++});
++
++test("при лишении прав по прайсу считается цена «Водительской после лишения»", () => {
++  const app = loadAmountHelpers();
++  const visit = statusVisit(["1"], { 1: { categories: ["B", "C"], licenseRevoked: true } });
++  const mark = app.getDashboardRowAmountMark(serverRow(1500), null, visit);
++  assert.equal(mark.catalogAmount, 1500);
++  assert.equal(mark.mismatch, false);
++});
++
++test("сумма своего обращения в памяти свежее строки с сервера", () => {
++  const app = loadAmountHelpers();
++  const localVisit = { id: "v1", amount: 1200, serviceIds: ["2"], serviceDetails: {} };
++  const mark = app.getDashboardRowAmountMark(serverRow("900.00"), localVisit, localVisit);
++  assert.equal(mark.value, 1200);
++  assert.equal(mark.mismatch, false);
++});
++
++test("без цены по прайсу сумма показывается, но не подсвечивается", () => {
++  // Услуги ещё не загрузились.
++  let app = loadAmountHelpers({ serverServicesLoaded: false });
++  let mark = app.getDashboardRowAmountMark(serverRow(2000), null, statusVisit(["1"], { 1: { categories: ["B"] } }));
++  assert.equal(mark.value, 2000);
++  assert.equal(mark.mismatch, false);
++
++  // Отметки врачей (услуги обращения) ещё не пришли: запасной набор без обращения.
++  app = loadAmountHelpers();
++  mark = app.getDashboardRowAmountMark(serverRow(2000), null, { serviceIds: ["1"], serviceDetails: {} });
++  assert.equal(mark.mismatch, false);
++
++  // Услуги нет в справочнике.
++  mark = app.getDashboardRowAmountMark(serverRow(2000), null, statusVisit(["99"]));
++  assert.equal(mark.mismatch, false);
++});
++
++test("у строки клиента без обращения сумма пустая", () => {
++  const app = loadAmountHelpers();
++  assert.equal(app.getDashboardRowAmountMark({ id: 5, encounterId: null, rawApiClient: {} }, null, null), null);
++  assert.equal(app.renderDashboardAmountCell(null), '<span class="dashboard-amount"></span>');
++});
+-- 
+2.43.0
+

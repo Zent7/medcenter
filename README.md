@@ -7,3 +7,9 @@
 `git am /путь/к/0001-blank-pack-names.patch`.
 
 Скриншоты проверки лежат в `screenshots/`.
+
+# Столбец «Сумма» в журнале (пункт 3)
+
+Изменение для `Zent7/vova-medcenter` поверх `main` 5042beb, ещё не в `main`.
+Применить: `git am /путь/к/0002-journal-amount-column.patch`.
+Скриншот проверки: `screenshots/journal-amount.png`.
