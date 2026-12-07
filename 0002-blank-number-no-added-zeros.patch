@@ -1,0 +1,354 @@
+From 1202033afb2ea9a2463b746e24ab9e146ff57cc1 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Mon, 7 Dec 2026 19:22:59 +0000
+Subject: [PATCH] =?UTF-8?q?=D0=9D=D0=BE=D0=BC=D0=B5=D1=80=D0=B0=20=D0=B1?=
+ =?UTF-8?q?=D0=BB=D0=B0=D0=BD=D0=BA=D0=BE=D0=B2:=20=D0=B1=D0=B5=D0=B7=20?=
+ =?UTF-8?q?=D0=BD=D1=83=D0=BB=D0=B5=D0=B9,=20=D0=BA=D0=BE=D1=82=D0=BE?=
+ =?UTF-8?q?=D1=80=D1=8B=D1=85=20=D0=BE=D0=BF=D0=B5=D1=80=D0=B0=D1=82=D0=BE?=
+ =?UTF-8?q?=D1=80=20=D0=BD=D0=B5=20=D0=B2=D0=B2=D0=BE=D0=B4=D0=B8=D0=BB?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Партия получала ширину номера не меньше 6 цифр, и номер добивался
+нулями после серии: серия 6863 с номерами 8501–8508 ложилась в базу как
+6863008501–6863008508, и этот номер уходил в документы и XML МИАЦ.
+
+- Ширина номера партии — ровно столько цифр, сколько введено
+  (batch_number_width): «8501» → 8501, «000001» остаётся 000001.
+- Миграция 20261207_0037 пересобирает полные номера уже заведённых
+  вручную партий с серией и шириной 6, если начальный номер короче
+  6 цифр. Партии без серии и автонумерация не меняются; при совпадении
+  с номером другой партии партия остаётся как есть.
+- Тесты: test_blank_number_width.py; три старых теста ждали нулей.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01M4xgPdoG2XYyDP3sfjbrrJ
+---
+ AGENTS.md                                     |   2 +
+ backend/app/services/blank_forms.py           |  31 +++--
+ ...207_0037_strip_added_blank_number_zeros.py | 112 ++++++++++++++++++
+ backend/tests/test_blank_number_width.py      |  79 ++++++++++++
+ backend/tests/test_blank_pack_selection.py    |   2 +-
+ backend/tests/test_blank_parts_by_numbers.py  |   6 +-
+ 6 files changed, 221 insertions(+), 11 deletions(-)
+ create mode 100644 backend/migrations/versions/20261207_0037_strip_added_blank_number_zeros.py
+ create mode 100644 backend/tests/test_blank_number_width.py
+
+diff --git a/AGENTS.md b/AGENTS.md
+index 726d57f..8887357 100644
+--- a/AGENTS.md
++++ b/AGENTS.md
+@@ -153,6 +153,8 @@ The core business feature. Entry point: `app/services/document_generator.py::gen
+ 
+ **Blank forms** (`app/services/blank_forms.py`): numbered medical certificate blanks issued from center-specific ranges. Once issued for a document, the same blank is reused if the document is regenerated. A batch can be split into packs (`blank_batch_parts`), one per operator; numbers outside every pack are taken as «Без пачки». Deleting a pack only sets `deleted_at`: its numbers become «Без пачки» but keep `batch_part_id`, so auto-pick (`_skip_used_numbers`) still follows each pack's own order, and a deleted pack's `part_no` is never reused (`next_part_numbers`). A print window that still names a deleted pack gets 409 and reloads its pack list. The pack only decides where «Найти номер» (and the replacement of a spoiled blank) takes the next number from: a number the operator types by hand is looked up without a pack, in every pack and outside them (`pickManualDriverBlank`, `/blanks/forms/exact` without `batch_part_id`; an empty series means a batch registered without a series), and choosing another pack never clears a typed or hand-checked number. The clinic asked for this in December 2026: the window demanded a pack before checking a typed number and wiped the number when the operator picked the wrong pack.
+ 
++A batch's number width is exactly the digits the operator typed (`batch_number_width`): «8501» stays 8501 after its series, «000001» keeps its zeros. Until December 2026 the width was at least 6, and series 6863 with numbers 8501–8508 was stored as 6863008501–6863008508; migration `20261207_0037` rebuilt such batches that have a series (batches without a series are left alone, their zeros may have been typed). Auto-numbered batches keep width 7.
++
+ **Duplicate driver certificates** («Печать дубликата» in the ВУ print window): a lost certificate is printed again in the encounter where it was issued, front and back as usual, on a new free blank the operator finds with «Найти номер». `issue_specific_blank(duplicate_of_form_id=…)` links the new blank to the first blank of the chain (`blank_forms.duplicate_of_form_id`, so a second duplicate also points at the original); the original stays issued. The link counts only while the original is still issued to the same encounter (`duplicate_original_of`), and releasing the duplicate's number clears it. The duplicate's MIAC XML carries `isDuplicated=true` and the original's `full_number` in `duplicateId`, and the blanks history shows «Дубликат бланка N от date». The word «Дубликат» is stamped on the sheet by hand: the ВУ templates have no field for it, and adding a spec field would retire every customer copy of the template. `backend/tests/test_blank_duplicates.py` covers the rules.
+ 
+ **Generated files** are recorded in `generated_documents` table and stored on disk. Contract templates go into `storage/generated/contracts/`.
+diff --git a/backend/app/services/blank_forms.py b/backend/app/services/blank_forms.py
+index 4eca6d9..0656677 100644
+--- a/backend/app/services/blank_forms.py
++++ b/backend/app/services/blank_forms.py
+@@ -207,8 +207,13 @@ def format_full_number(series: str | None, number_value: int, width: int) -> str
+     return f"{series_part}{body}" if series_part else body
+ 
+ 
+-def detect_number_width(value: str | int | None, fallback: int = 6) -> int:
+-    """Определяет ширину номера по строке вида "000001"."""
++def detect_number_width(value: str | int | None, fallback: int = 1) -> int:
++    """Ширина номера — ровно столько цифр, сколько оператор ввёл.
++
++    «000001» даёт ширину 6, «8501» — ширину 4. Нули номер получает только те,
++    что оператор вписал сам: в декабре 2026 года ширина была не меньше 6, и
++    партия серии 6863 с номерами 8501–8508 легла в базу как 6863008501–6863008508.
++    """
+ 
+     if value is None:
+         return fallback
+@@ -216,7 +221,22 @@ def detect_number_width(value: str | int | None, fallback: int = 6) -> int:
+     if not text:
+         return fallback
+     digits = "".join(ch for ch in text if ch.isdigit())
+-    return max(len(digits), fallback)
++    return len(digits) or fallback
++
++
++def batch_number_width(number_from_input: str | int | None, number_to_input: str | int | None) -> int:
++    """Ширина номеров партии по введённым границам, без добавленных нулей.
++
++    Ширину задаёт начальный номер: «1»–«100» остаются 1…100, «0001»–«0100»
++    остаются 0001…0100. Конечный номер расширяет её только своими ведущими
++    нулями («1»–«0100» → 0001…0100).
++    """
++
++    width = detect_number_width(number_from_input)
++    to_text = "".join(ch for ch in str(number_to_input or "") if ch.isdigit())
++    if to_text.startswith("0"):
++        width = max(width, len(to_text))
++    return width
+ 
+ 
+ def parse_number_input(value: str | int | None) -> int:
+@@ -341,10 +361,7 @@ def create_batch(
+     if quantity <= 0:
+         raise BlankRangeInvalidError("Партия не должна быть пустой")
+ 
+-    width = max(
+-        detect_number_width(number_from_input, fallback=6),
+-        detect_number_width(number_to_input, fallback=6),
+-    )
++    width = batch_number_width(number_from_input, number_to_input)
+     series_clean = (series or "").strip() or None
+ 
+     # Проверка пересечения диапазонов в рамках того же center+series+type.
+diff --git a/backend/migrations/versions/20261207_0037_strip_added_blank_number_zeros.py b/backend/migrations/versions/20261207_0037_strip_added_blank_number_zeros.py
+new file mode 100644
+index 0000000..c5e1a73
+--- /dev/null
++++ b/backend/migrations/versions/20261207_0037_strip_added_blank_number_zeros.py
+@@ -0,0 +1,112 @@
++"""Номера бланков: убрать нули, которые программа добавила к введённым номерам.
++
++Revision ID: 20261207_0037
++Revises: 20261205_0036
++Create Date: 2026-12-07
++
++До этой версии партия получала ширину номера не меньше 6 цифр, и номер добивался нулями
++после серии: серия 6863 с номерами 8501–8508 легла в базу как 6863008501–6863008508, хотя
++на бланке напечатано 68638501. Такие полные номера уходили в документы и в XML МИАЦ.
++
++Миграция исправляет партии, которые заводили вручную с серией и шириной 6, если начальный
++номер партии короче 6 цифр: ширина становится длиной начального номера, полные номера
++бланков партии собираются заново (серия + номер без добавленных нулей). Партии без серии
++не трогаем: оператор мог вписать «000001» сам, и по базе этого уже не отличить. Партии
++автонумерации (ширина 7) не трогаем. Партию, у которой новый номер совпал бы с номером
++другой партии того же медцентра и типа, оставляем как есть.
++
++Откат ничего не меняет: исправленные номера совпадают с бланками, а вернуть нули только
++исправленным партиям, не задев заведённые после, по базе нельзя.
++"""
++
++from collections.abc import Sequence
++
++import sqlalchemy as sa
++from alembic import op
++
++
++revision: str = "20261207_0037"
++down_revision: str | None = "20261205_0036"
++branch_labels: str | Sequence[str] | None = None
++depends_on: str | Sequence[str] | None = None
++
++
++AUTO_NUMBER_BATCH_COMMENT = "Автонумерация по сокращению услуги"
++OLD_WIDTH = 6
++
++
++def _full_number(series: str, value: int, width: int) -> str:
++    return f"{series}{int(value):0{width}d}"
++
++
++def _rewrite(bind, *, to_width) -> None:
++    batches = bind.execute(
++        sa.text(
++            """
++            SELECT id, center_id, blank_type, series, number_from, number_width
++            FROM blank_batches
++            WHERE series IS NOT NULL AND btrim(series) <> ''
++              AND (comment IS NULL OR comment <> :auto)
++            ORDER BY id
++            """
++        ),
++        {"auto": AUTO_NUMBER_BATCH_COMMENT},
++    ).mappings().all()
++
++    for batch in batches:
++        natural_width = len(str(int(batch["number_from"])))
++        new_width = to_width(int(batch["number_width"] or 0), natural_width)
++        if new_width is None or new_width == batch["number_width"]:
++            continue
++        series = str(batch["series"]).strip()
++        forms = bind.execute(
++            sa.text("SELECT id, number_value FROM blank_forms WHERE batch_id = :batch_id"),
++            {"batch_id": batch["id"]},
++        ).mappings().all()
++        renamed = {form["id"]: _full_number(series, form["number_value"], new_width) for form in forms}
++        if renamed:
++            clash = bind.execute(
++                sa.text(
++                    """
++                    SELECT 1 FROM blank_forms
++                    WHERE blank_type = :blank_type
++                      AND center_id IS NOT DISTINCT FROM :center_id
++                      AND batch_id <> :batch_id
++                      AND full_number = ANY(:numbers)
++                    LIMIT 1
++                    """
++                ),
++                {
++                    "blank_type": batch["blank_type"],
++                    "center_id": batch["center_id"],
++                    "batch_id": batch["id"],
++                    "numbers": list(renamed.values()),
++                },
++            ).first()
++            if clash is not None:
++                continue
++            # Сначала временные номера: внутри партии старый номер одного бланка может
++            # совпасть с новым номером другого.
++            bind.execute(
++                sa.text("UPDATE blank_forms SET full_number = '~' || id::text WHERE batch_id = :batch_id"),
++                {"batch_id": batch["id"]},
++            )
++            bind.execute(
++                sa.text("UPDATE blank_forms SET full_number = :number WHERE id = :id"),
++                [{"id": form_id, "number": number} for form_id, number in renamed.items()],
++            )
++        bind.execute(
++            sa.text("UPDATE blank_batches SET number_width = :width WHERE id = :batch_id"),
++            {"width": new_width, "batch_id": batch["id"]},
++        )
++
++
++def upgrade() -> None:
++    _rewrite(
++        op.get_bind(),
++        to_width=lambda width, natural: natural if width == OLD_WIDTH and natural < OLD_WIDTH else None,
++    )
++
++
++def downgrade() -> None:
++    pass
+diff --git a/backend/tests/test_blank_number_width.py b/backend/tests/test_blank_number_width.py
+new file mode 100644
+index 0000000..d286901
+--- /dev/null
++++ b/backend/tests/test_blank_number_width.py
+@@ -0,0 +1,79 @@
++"""Номер бланка в базе — ровно тот, что ввёл оператор, без добавленных нулей.
++
++В декабре 2026 года партия серии 6863 с номерами 8501–8508 легла в базу как
++6863008501–6863008508: программа считала, что номер не короче 6 цифр.
++"""
++
++from pathlib import Path
++import sys
++import unittest
++
++from sqlalchemy import create_engine, select
++from sqlalchemy.orm import sessionmaker
++
++
++sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
++
++import app.models  # noqa: E402,F401
++from app.db.base import Base  # noqa: E402
++from app.models.blank_form import BLANK_TYPE_DRIVER_MEDICAL_CERTIFICATE, BlankForm, BlankType  # noqa: E402
++from app.models.center import Center  # noqa: E402
++from app.services.blank_forms import create_batch, get_form_by_printed_number  # noqa: E402
++
++
++DRIVER = BLANK_TYPE_DRIVER_MEDICAL_CERTIFICATE
++
++
++class BlankNumberWidthTests(unittest.TestCase):
++    def setUp(self):
++        self.engine = create_engine("sqlite:///:memory:")
++        Base.metadata.create_all(self.engine)
++        self.db = sessionmaker(bind=self.engine)()
++        self.center = Center(code="width-center", name="Медцентр")
++        self.db.add_all([self.center, BlankType(code=DRIVER, name="Водительская")])
++        self.db.flush()
++
++    def tearDown(self):
++        self.db.close()
++        self.engine.dispose()
++
++    def _numbers(self, series, number_from, number_to):
++        batch = create_batch(
++            self.db, blank_type=DRIVER, series=series, number_from_input=number_from,
++            number_to_input=number_to, received_at=None, comment=None,
++            center_id=self.center.id, user_id=None,
++        )
++        forms = self.db.execute(
++            select(BlankForm).where(BlankForm.batch_id == batch.id).order_by(BlankForm.number_value)
++        ).scalars()
++        return batch, [form.full_number for form in forms]
++
++    def test_number_with_series_gets_no_zeros(self):
++        batch, numbers = self._numbers("6863", "8501", "8508")
++        self.assertEqual(batch.number_width, 4)
++        self.assertEqual(numbers[0], "68638501")
++        self.assertEqual(numbers[-1], "68638508")
++
++    def test_long_series_and_short_number(self):
++        _batch, numbers = self._numbers("4042633", "5620", "5620")
++        self.assertEqual(numbers, ["40426335620"])
++
++    def test_zeros_typed_by_operator_are_kept(self):
++        batch, numbers = self._numbers(None, "000001", "000003")
++        self.assertEqual(batch.number_width, 6)
++        self.assertEqual(numbers, ["000001", "000002", "000003"])
++
++    def test_range_crossing_a_digit_is_not_padded(self):
++        _batch, numbers = self._numbers("77", "98", "101")
++        self.assertEqual(numbers, ["7798", "7799", "77100", "77101"])
++
++    def test_typed_number_finds_the_blank(self):
++        self._numbers("6863", "8501", "8508")
++        form = get_form_by_printed_number(
++            self.db, blank_type=DRIVER, center_id=self.center.id, series="6863", number_input="8505",
++        )
++        self.assertEqual(form.full_number, "68638505")
++
++
++if __name__ == "__main__":
++    unittest.main()
+diff --git a/backend/tests/test_blank_pack_selection.py b/backend/tests/test_blank_pack_selection.py
+index 69f3ada..0bd0e28 100644
+--- a/backend/tests/test_blank_pack_selection.py
++++ b/backend/tests/test_blank_pack_selection.py
+@@ -232,7 +232,7 @@ class BlankPackSelectionTests(unittest.TestCase):
+         kwargs = dict(blank_type=lmk_type, center_id=self.center.id, series="ЛМК", number_input="000008")
+         self.assertIsNone(get_form_by_printed_number(self.db, **kwargs, batch_part_id=first.id))
+         form = get_form_by_printed_number(self.db, **kwargs, batch_part_id=second.id)
+-        self.assertEqual(form.full_number, "000008")
++        self.assertEqual(form.full_number, "8")
+ 
+     def test_manual_pick_accepts_stock_numbers_and_rejects_auto_created_numbers(self):
+         form = create_auto_number_form(
+diff --git a/backend/tests/test_blank_parts_by_numbers.py b/backend/tests/test_blank_parts_by_numbers.py
+index 7f8362c..590a5a4 100644
+--- a/backend/tests/test_blank_parts_by_numbers.py
++++ b/backend/tests/test_blank_parts_by_numbers.py
+@@ -161,7 +161,7 @@ class BlankPartsByNumbersTests(unittest.TestCase):
+         with self.assertRaises(BlankPartsExistError) as raised:
+             split_batch_into_parts(self.db, batch_id=self.batch.id, ranges=[(9, 10), (3, 5)], user_id=1)
+         self.db.rollback()
+-        self.assertIn("АБ000003–АБ000004 уже в пачке 1", str(raised.exception))
++        self.assertIn("АБ3–АБ4 уже в пачке 1", str(raised.exception))
+         self.assertEqual(self.db.query(BlankBatchPart).count(), 2)
+         self.assertEqual([self._form(number).batch_part_id for number in (3, 5, 9, 10)], [first.id, None, None, None])
+         with self.assertRaises(BlankPartsExistError):
+@@ -254,13 +254,13 @@ class BlankPartsByNumbersTests(unittest.TestCase):
+         with self.assertRaises(BlankRangeInvalidError) as raised:
+             split_batch_into_parts(self.db, batch_id=self.batch.id, ranges=[(9, 10), (2, 4)], user_id=1)
+         self.db.rollback()
+-        self.assertIn("Номеров АБ000002–АБ000004 в партии больше нет", str(raised.exception))
++        self.assertIn("Номеров АБ2–АБ4 в партии больше нет", str(raised.exception))
+         self.assertEqual(self.db.query(BlankBatchPart).count(), 1)
+         self.assertEqual([self._form(number).batch_part_id for number in (9, 10)], [None, None])
+         with self.assertRaises(BlankRangeInvalidError) as raised:
+             split_batch_into_parts(self.db, batch_id=self.batch.id, ranges=[(3, 3)], user_id=1)
+         self.db.rollback()
+-        self.assertIn("Номера АБ000003 в партии больше нет: его удалили", str(raised.exception))
++        self.assertIn("Номера АБ3 в партии больше нет: его удалили", str(raised.exception))
+ 
+         # Пачка через удалённые номера берёт оставшиеся: 1 и 5.
+         (pack,) = self._split((1, 5))
+-- 
+2.43.0
+

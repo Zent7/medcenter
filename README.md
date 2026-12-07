@@ -7,3 +7,8 @@
 `git am /путь/к/0001-blank-pack-names.patch`.
 
 Скриншоты проверки лежат в `screenshots/`.
+
+# Номера бланков без добавленных нулей (пункт 7)
+
+`0002-blank-number-no-added-zeros.patch` — для `Zent7/vova-medcenter` поверх `main` e258b2a.
+Применить: `git am /путь/к/0002-blank-number-no-added-zeros.patch`.
