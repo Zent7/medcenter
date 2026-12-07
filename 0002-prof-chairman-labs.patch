@@ -1,0 +1,1830 @@
+From 5808ace041153ab9af69a794897a5e7aadd85c4c Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Mon, 7 Dec 2026 19:50:06 +0000
+Subject: [PATCH] =?UTF-8?q?=D0=9A=D0=B0=D1=80=D1=82=D0=BE=D1=87=D0=BA?=
+ =?UTF-8?q?=D0=B0=20=D0=BF=D1=80=D0=B5=D0=B4=D1=81=D0=B5=D0=B4=D0=B0=D1=82?=
+ =?UTF-8?q?=D0=B5=D0=BB=D1=8F=20=D0=BF=D1=80=D0=BE=D1=84=D0=BE=D1=81=D0=BC?=
+ =?UTF-8?q?=D0=BE=D1=82=D1=80=D0=B0:=20=D0=B8=D1=81=D1=81=D0=BB=D0=B5?=
+ =?UTF-8?q?=D0=B4=D0=BE=D0=B2=D0=B0=D0=BD=D0=B8=D1=8F=20=D0=B2=20=D0=B2?=
+ =?UTF-8?q?=D1=8B=D0=BF=D0=B8=D1=81=D0=BA=D1=83,=20=D0=BA=D0=BE=D0=BC?=
+ =?UTF-8?q?=D0=BF=D0=B0=D0=BA=D1=82=D0=BD=D1=8B=D0=B9=20=D0=B2=D0=B8=D0=B4?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Председатель профосмотра вносит в свою карточку то, что раньше дописывали
+в выписку от руки: дату и результат 23 лабораторных и инструментальных
+исследований, рост, вес, ЧСС, АД и прочие показатели, цех/участок,
+группу здоровья и код МКБ. Всё это печатается в «Выписке из амб. карты
+(профа)»; цех и группа здоровья — ещё и в заключении 29Н.
+
+- Карточка профосмотра своя, в две колонки: слева данные заключения,
+  справа таблица исследований и показатели. Номер логотипа, номер
+  аттестационной комиссии и категории ВУ из неё убраны. Окно умещается
+  на экране без прокрутки.
+- Строка исследования, которую председатель не сохранял, печатает
+  заготовку бланка («УВ - Белок - Лейкоциты -» и т. п.); карточка
+  показывает её же, тест сверяет оба списка. Строки ЭКГ и ФЛГ без
+  своего результата берут «Заключение ЭКГ» и «Флюорографию» карточки
+  и дату из них. Пустые рост, вес, ЧСС и АД берутся у терапевта.
+- В выписку добавлены 58 меток полей (в конце спецификации, старые
+  скрытые метки не сдвигаются) — во встроенный шаблон, в копию
+  центра center-c и в тестовую копию из Microsoft 365. Excel здесь
+  нет, поэтому метки вписывает новый скрипт add_legacy_xls_markers.py:
+  он правит поток Workbook на месте и пересчитывает смещения, разметка
+  страницы и шрифты заказчика не меняются. Копии выписки, загруженные
+  центрами раньше, при старте уходят в *.retired-*, как при любом
+  новом поле.
+- «Печать» в карточке профосмотра открывает окно только с документами
+  профосмотра (29Н): блока бланка ЛМК в нём нет.
+- Токены кэша app.js, doctor-exam-modal.js и styles.css подняты; тест
+  журнала, как и тест главной, больше не держит точный токен app.js.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01M4xgPeKvjumvjkKpnu24PG
+---
+ AGENTS.md                                     |   1 +
+ ...\277\321\200\320\276\321\204\320\260).xls" | Bin 118272 -> 147456 bytes
+ ...\277\321\200\320\276\321\204\320\260).xls" | Bin 117760 -> 147456 bytes
+ backend/app/services/document_generator.py    | 156 ++++++-
+ backend/app/services/new_xls_templates.py     |  41 +-
+ backend/scripts/add_legacy_xls_markers.py     | 432 ++++++++++++++++++
+ ...\277\321\200\320\276\321\204\320\260).xls" | Bin 119296 -> 148480 bytes
+ .../test_prof_extract_chairman_fields.py      | 203 ++++++++
+ frontend/public/demo/app.js                   |  21 +
+ frontend/public/demo/doctor-exam-modal.js     | 215 +++++++++
+ frontend/public/demo/index.html               |   6 +-
+ frontend/public/demo/styles.css               | 245 ++++++++++
+ .../tests/journal-service-filter.test.mjs     |   2 +-
+ frontend/tests/prof-chairman-card.test.mjs    | 104 +++++
+ 14 files changed, 1417 insertions(+), 9 deletions(-)
+ create mode 100644 backend/scripts/add_legacy_xls_markers.py
+ create mode 100644 backend/tests/test_prof_extract_chairman_fields.py
+ create mode 100644 frontend/tests/prof-chairman-card.test.mjs
+
+diff --git a/AGENTS.md b/AGENTS.md
+index 8887357..03b736c 100644
+--- a/AGENTS.md
++++ b/AGENTS.md
+@@ -232,6 +232,7 @@ Located in `backend/scripts/`, run directly with Python (not as package modules)
+ - `scan_document_tokens.py` — extract all tokens from a template file
+ - `runtime_api_smoke_check.py` — quick health check against a running backend
+ - `create_print_agent.py` — issue, list or revoke the print agent tokens of workstations (see Silent Printing)
++- `add_legacy_xls_markers.py` — write the missing field markers of a legacy XLS spec into a template file without Excel (edits the BIFF stream in place, keeps the customer's page setup); used for the chairman fields of «Выписка из Амб карты (профа).xls»
+ - `build_client_import_template.py` — rebuild `frontend/public/demo/client-import-template.xlsx`, the Excel file employers fill in for the client import; its headers must stay in sync with `CLIENT_IMPORT_HEADERS` in `app/api/v1/routes/imports.py`
+ 
+ ## Domain Model Key Relationships
+diff --git "a/assets/templates/Centers/center-c/\320\222\321\213\320\277\320\270\321\201\320\272\320\260 \320\270\320\267 \320\220\320\274\320\261 \320\272\320\260\321\200\321\202\321\213 (\320\277\321\200\320\276\321\204\320\260).xls" "b/assets/templates/Centers/center-c/\320\222\321\213\320\277\320\270\321\201\320\272\320\260 \320\270\320\267 \320\220\320\274\320\261 \320\272\320\260\321\200\321\202\321\213 (\320\277\321\200\320\276\321\204\320\260).xls"
+index 00f6167dab19c7c96d6dcc1916f17b40a94eb140..5a0b53c87246d3703c4d4097091775f8d29abc84 100644
+GIT binary patch
+delta 4280
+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
+
+delta 1339
+zcmZuxX-HI26h7abX~v`>(@KjLg^6~lezcfNo2FShMFeF;13^^MzEDJs{g8fz+SCDC
+zv5<-~N^1I(Ek7a(X(J(mC~6$j7fH5grLXg@4h^r~;l6t~-}%mR&wVct=pQ)gu9!4V
+z5m8u{eiDd!Ow+XV=>A^x53;WL&!BRv=eqh)tZsShyO!pSby@ZYRG+)I@UqjSN5qLo
+z@rVZpaUj_{8&p*S+P5DRtOm850F63{(8VCG`ugpsS(MEFFw%Hy7*0ME#&CBdY2kaV
+zn8EE~q+=P6ZbmXI1BtxdgqPDh;o`RuVbnCk>+n$qKWoE~UXKJr>`z-Uj;BS0Jc0d@
+zDEVvz1CYa4A}C4r(QKMbckIG2ki>su>})~0V*+JzT5~jkL~*$@X(%<&JpSB*5-A|_
+zzXja<sL5G&a+Z*9Q!Y<!)#R-IkXK03Y#VP-w&vx_aW~K;%9gX+_6B2kZ7bsVQX9PR
+z@sqY_vwwTYFmxF?ws2f$z}3G{N1H-9yv4+LZZ=S=&ZhG6PnbSPfiSdB;#307;cJaZ
+z3e|l=wUYYg*aIGEmw-h&-~vIdfT0KN7zJ^jYjbwbm1b&bX=v&f6hp>T))B4zZikF%
+zIX8CTh7jl5iSvbcj#luKuXrr@0vpb6zeyD<brsVrv`gAb`HpJw&9(Wub9JoMY<}0d
+z^6Yq?;1_5Oqf_TvXvY_7zMqG630_0_F}S{|YkuOe<SmG?Ti0h`f$(Z+UEd@Nde45{
+zFDY^vEsAlDUiWxD^cz9RP#6n#Bb5W)@-0+#qg=qnv7q&#1Wl}BqeqW_NepP!z-vvo
+zu#wlBy7eL(>@L!+l^)xmtWz$w!^OQYmqEQ7Uqe1}(y4#sG}(mjDK(OxDizOfl&ZjX
+z-r`Vc*uj<7wv+3vZ5O|^w%z>0p$=kCXpd99iktX+BvGj<M>z~qP<`(v(G6-6v8*X*
+zqA9q~WgeBp6&~dbRe99rcn%!Lt=bfodNV`iJDk=(jTdLB5xrWeXdcVf-M4xw{hN-@
+eRGp58=fS^bs=ew3@$Ombz<}2>Fp|Hc_51;WV7+tz
+
+diff --git "a/assets/templates/Templates/\320\222\321\213\320\277\320\270\321\201\320\272\320\260 \320\270\320\267 \320\220\320\274\320\261 \320\272\320\260\321\200\321\202\321\213 (\320\277\321\200\320\276\321\204\320\260).xls" "b/assets/templates/Templates/\320\222\321\213\320\277\320\270\321\201\320\272\320\260 \320\270\320\267 \320\220\320\274\320\261 \320\272\320\260\321\200\321\202\321\213 (\320\277\321\200\320\276\321\204\320\260).xls"
+index 0ab4d0427637cd225884ae125afd60ce2f37dd2f..0b067db40f5973544fe47b31aa0dee81c24a9ab3 100644
+GIT binary patch
+delta 4129
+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
+
+delta 1382
+zcmaJ>eN2sE6hFV`wtK0pvenHN>rRG*W<#n=>4T7av0*aPj2WQ~kw|};*=(UYVQ3i}
+z{z2pVTFf7eY(7TA<_{#dZd;?~qttcYr)#~{@}52KbM~Cy?|065-sgGC%0`w|+sYFr
+zDI#i;p`UP~UccXO`2Xfl;(wNLE&m*j6^^>D9=ntyuI|aQ?1@%`_lW8ui<_<l`ROTf
+z$#Fd811C^wKbj1xTmw2#0^*Y(-zkveG(4j#kmJUFUfYBW+ilXuX<sp$JDM=fvYe8+
+zrW277cW97tS{Ekphh_xxg)fM+xCQC<B9h@l6uZ7+63=YLv@!9NLP1nN#O|>B3+%QO
+zilTdz&R3g}XLk#B>JVgol@E49ait}mQgu1#V@IS4`#xn#+x3({sbsJ6!og#`NQ9f0
+zdWF_s&26vr6HiXFK$uemF42O3fRjsGF`c)zAWrz@Ed%)7Et)^q%;z1guwoGxwIWY;
+zVD8`@aQZZ7o|$8tr(4eDTRxmoHL<*^4YNWN2vL3Jscu7^l2X$K(9$%`?Wt~u3ldE?
+zN5j%}bcJptQ(_N%nC#j34dV>xd^6NGU!c!uCBOKN8xqVg2O~0caJAM+qztlGmMaJM
+zbf5<De6|zzz}DL`H877`JJBF2Sp!tEba0(k*-u#km8m~)M4;JbXjryDU($LFO^}#T
+zI3MhWl~aDALXy7t*`IWQ*4@A{za(ibE!0ZGoz48;I4tRM%;|V~7px;U1+wLsvTf@^
+zg&g-q|CKE1##za`csNkuAGs4J{z%?hS~46+UmWhm8gB2=$0OHVp)FT>yhjDRr587(
+z{aAm0`%88E+quB6_uOUXMY#Hcy0sbP>fiIw%Dd|F<XUpeJ$yaH-q0Z92aqrR9LmZc
+zp~}ba(u(1<j6!Ia*lsG45k@@}ENkJklXi23QVtaHO=H@_Z;fd$cPVuc#h!f@^=`zJ
+zS7V6^)FB)~8!4#3yHWf$Y7{e8qtQr-c*td;%I>KQRpWy%MyuGH$tu$lWc>bkp;N{5
+qd7H%>WvulCM(?rw9aTx{m!;u6xI0M|t5?KDb5v>Qd#PW_)X!hfW6Ev-
+
+diff --git a/backend/app/services/document_generator.py b/backend/app/services/document_generator.py
+index 982ebfc..b9dbf07 100644
+--- a/backend/app/services/document_generator.py
++++ b/backend/app/services/document_generator.py
+@@ -69,6 +69,9 @@ from app.services.new_xls_templates import (
+     NEW_XLS_TEMPLATE_BY_SHEET,
+     PLACEHOLDER_FILL,
+     PLACEHOLDER_LENGTH,
++    PZ2_ANTHROPOMETRY_KEYS,
++    PZ2_HEALTH_GROUPS,
++    PZ2_LAB_FIRST_ROW,
+     TRACTOR_BACK_CATEGORY_CELLS,
+     TRACTOR_BACK_INDICATION_CELLS,
+     TRACTOR_BACK_RESTRICTION_CELLS,
+@@ -2520,11 +2523,11 @@ def _fill_prof_conclusion_29n_sheet(
+             ((22, 15), _xls_excel_date(client.birth_date)),
+             ((23, 6), _xls_blank_or_dash(context.get("WorkPlace"))),
+             ((24, 9), _first_non_empty(context.get("CompanyName"), context.get("WorkPlace"))),
+-            ((26, 6), _first_non_empty(context.get("Department"), context.get("Subdivision"))),
++            ((26, 6), _prof_workshop(context, exams_by_role)),
+             ((28, 13), position),
+             ((28, 42), str(psychiatrist.get("doctor") or "")),
+             ((31, 2), harmfulness),
+-            ((34, 14), _health_group_mark(context.get("HealthGroup"))),
++            ((34, 14), _prof_health_group(context, exams_by_role)),
+             ((39, 14), signer),
+             ((42, 1), position),
+             ((43, 14), signer),
+@@ -3775,6 +3778,152 @@ def _fill_prof_extract_doctor_rows(
+         )
+ 
+ 
++# Строки таблицы «Лабораторные и инструментальные исследования» выписки из амб.
++# карты профа (лист ПЗ2, строки 59–81 бланка) по порядку бланка: ключ полей
++# карточки председателя профосмотра (<ключ>Date, <ключ>Result) и заготовка,
++# которую бланк печатал в столбце «Результат». Пока председатель строку не
++# сохранял, печатается заготовка; карточка показывает её же
++# (PROF_LAB_ROWS в frontend/public/demo/doctor-exam-modal.js).
++PROF_EXTRACT_LAB_ROWS: tuple[tuple[str, str], ...] = (
++    ("labOak", ""),
++    ("labOam", "УВ -        Белок -        Лейкоциты -"),
++    ("labEkg", ""),
++    ("labBxSugar", "Хол-ин:        ммоль/л; Гл-за:        ммоль/л"),
++    ("labBxLiver", "АЛТ -        ед/л; АСТ -        ед/л"),
++    ("labSpirometry", "ЖЕЛ -        %"),
++    ("labPerimetry", "Поля зрения соответствуют норме"),
++    ("labTonometry", "OD:        мм.рт.ст.; OS:        мм.рт.ст."),
++    ("labDynamometry", "Правая кисть:        Левая кисть:"),
++    ("labRw", "RW от:"),
++    ("labHiv", "Форма 50 от:"),
++    ("labHepatitis", "HBsAg -        HCV -"),
++    ("labTyphoid", "не обнаружено"),
++    ("labStaphylococcus", "S. aureus - не обнаружено"),
++    ("labCytology", ""),
++    ("labFluorography", ""),
++    ("labStoolBacteria", ""),
++    ("labStoolHelminths", ""),
++    ("labEnterobiasis", ""),
++    ("labAudiometry", "AD:        Дц; AS:        Дц."),
++    ("labUltrasound", "Без патологии/"),
++    ("labFgds", "Без патологии/"),
++    ("labOther", ""),
++)
++# Первый столбец таблицы «Годы» выписки: ключ поля бланка и поле карточки.
++PROF_EXTRACT_ANTHROPOMETRY_FIELDS: dict[str, str] = {
++    "year": "profIndicatorsYear",
++    "height": "profHeight",
++    "weight": "profWeight",
++    "pulse": "profPulse",
++    "pressure": "profBloodPressure",
++    "other": "profOtherIndicators",
++}
++_RU_DATE_PATTERN = re.compile(r"\b\d{2}\.\d{2}\.\d{4}\b")
++
++
++def _prof_chairman_fields(exams_by_role: dict[str, DoctorExam]) -> dict:
++    chairman = exams_by_role.get("chairman")
++    return dict(chairman.fields_json or {}) if chairman else {}
++
++
++def _prof_workshop(context: dict[str, str], exams_by_role: dict[str, DoctorExam]) -> str:
++    """«Цех/участок» из карточки председателя, иначе подразделение клиента."""
++    return _first_non_empty(
++        _first_field_value(_prof_chairman_fields(exams_by_role), "workshop"),
++        context.get("Department"),
++        context.get("Subdivision"),
++    )
++
++
++def _prof_health_group(context: dict[str, str], exams_by_role: dict[str, DoctorExam]) -> str:
++    """Группа здоровья из карточки председателя, иначе из медкарты клиента."""
++    return _health_group_mark(
++        _first_non_empty(
++            _first_field_value(_prof_chairman_fields(exams_by_role), "healthGroup"),
++            context.get("HealthGroup"),
++        )
++    )
++
++
++def _prof_extract_lab_values(exams_by_role: dict[str, DoctorExam]) -> list[tuple[str, str]]:
++    """(дата, результат) каждой строки таблицы исследований выписки."""
++    fields = _prof_chairman_fields(exams_by_role)
++    ekg_conclusion = _first_field_value(fields, "ekgConclusion")
++    fluorography = _first_field_value(fields, "fluorography")
++    # Строки ЭКГ и ФЛГ без своего результата берут поля «Заключение ЭКГ» и
++    # «Флюорография» той же карточки, а дату — из их текста.
++    fallbacks = {
++        "labEkg": (ekg_conclusion, (_first_field_value(fields, "ekg"), ekg_conclusion)),
++        "labFluorography": (fluorography, (fluorography,)),
++    }
++    values: list[tuple[str, str]] = []
++    for key, hint in PROF_EXTRACT_LAB_ROWS:
++        result_key = f"{key}Result"
++        result = str(fields.get(result_key) or "").strip() if result_key in fields else hint
++        date_text = _first_field_value(fields, f"{key}Date")
++        if key in fallbacks:
++            fallback_result, date_sources = fallbacks[key]
++            result = result or fallback_result
++            if not date_text:
++                match = next(
++                    (found for found in (_RU_DATE_PATTERN.search(text) for text in date_sources) if found),
++                    None,
++                )
++                date_text = match.group(0) if match else ""
++        values.append((date_text, result))
++    return values
++
++
++def _prof_extract_anthropometry(
++    exams_by_role: dict[str, DoctorExam],
++    issue_date: date,
++) -> dict[str, str]:
++    """Первый столбец таблицы «Годы»: рост, вес, ЧСС, АД. Пустое поле
++    председателя берёт значение из карточки терапевта."""
++    fields = _prof_chairman_fields(exams_by_role)
++    therapist = exams_by_role.get("therapist")
++    therapist_fields = dict(therapist.fields_json or {}) if therapist else {}
++    pulse_match = re.match(r"\s*(\d+)", _first_field_value(therapist_fields, "pulse"))
++    therapist_values = {
++        "height": _first_field_value(therapist_fields, "height"),
++        "weight": _first_field_value(therapist_fields, "weight"),
++        "pulse": pulse_match.group(1) if pulse_match else "",
++        "pressure": _first_field_value(therapist_fields, "bloodPressure"),
++    }
++    values = {
++        key: _first_non_empty(_first_field_value(fields, field_key), therapist_values.get(key, ""))
++        for key, field_key in PROF_EXTRACT_ANTHROPOMETRY_FIELDS.items()
++    }
++    if not values["year"] and any(value for key, value in values.items() if key != "year"):
++        values["year"] = str(issue_date.year)
++    return values
++
++
++def _fill_prof_extract_chairman_fields(
++    source_sheet,
++    target_sheet,
++    context: dict[str, str],
++    encounter: Encounter | None,
++    exams_by_role: dict[str, DoctorExam],
++) -> None:
++    """Исследования, показатели, группа здоровья и МКБ из карточки председателя."""
++    issue_date = encounter.encounter_date if encounter else date.today()
++    pairs: list[tuple[tuple[int, int], object]] = []
++    for index, (date_text, result) in enumerate(_prof_extract_lab_values(exams_by_role)):
++        row_index = PZ2_LAB_FIRST_ROW + index
++        pairs += [((row_index, 13), date_text), ((row_index, 22), result)]
++    anthropometry = _prof_extract_anthropometry(exams_by_role, issue_date)
++    for offset, key in enumerate(PZ2_ANTHROPOMETRY_KEYS):
++        pairs.append(((57 + offset, 54), anthropometry.get(key, "")))
++    # Бланк перечисляет пять групп: выбранную отмечаем галочкой.
++    health_group = _prof_health_group(context, exams_by_role)
++    for group, col_index in zip(PZ2_HEALTH_GROUPS, (10, 16, 22, 28, 34)):
++        pairs.append(((81, col_index), f"✓ {group} группа" if group == health_group else f"{group} группа"))
++    mkb_code = _first_field_value(_prof_chairman_fields(exams_by_role), "mkb10")
++    pairs.append(((82, 1), f"Код по МКБ - Х {mkb_code}".strip()))
++    _write_xls_pairs(target_sheet, source_sheet, pairs)
++
++
+ def _fill_prof_extract_fields(
+     source_sheet,
+     target_sheet,
+@@ -3817,7 +3966,7 @@ def _fill_prof_extract_fields(
+             ((31, 30), context.get("Phone", "")),
+             ((35, 11), company_name),
+             ((38, 26), company_name),
+-            ((41, 17), _first_non_empty(context.get("Department"), context.get("Subdivision"))),
++            ((41, 17), _prof_workshop(context, exams_by_role)),
+             ((44, 2), position),
+             ((49, 1), harmfulness),
+             ((71, 42), position),
+@@ -3832,6 +3981,7 @@ def _fill_prof_extract_fields(
+         context.get("PolisOMS", ""),
+         digits_only=True,
+     )
++    _fill_prof_extract_chairman_fields(source_sheet, target_sheet, context, encounter, exams_by_role)
+ 
+ 
+ def _find_prof_amb_sheet_index(source_book) -> int | None:
+diff --git a/backend/app/services/new_xls_templates.py b/backend/app/services/new_xls_templates.py
+index e01715d..d6bfe53 100644
+--- a/backend/app/services/new_xls_templates.py
++++ b/backend/app/services/new_xls_templates.py
+@@ -653,6 +653,29 @@ _PZ2_OMS_FIELDS = tuple(
+     for index, cell in enumerate(_PZ2_OMS_CELLS, start=1)
+ )
+ 
++# Карточка председателя профосмотра: таблица «Лабораторные и инструментальные
++# исследования» (23 строки: дата и результат), первый столбец таблицы
++# показателей по годам, группа здоровья и код МКБ. Тоже в конце спецификации.
++PZ2_LAB_FIRST_ROW = 58
++PZ2_LAB_ROW_COUNT = 23
++_PZ2_LAB_FIELDS = tuple(
++    LegacyXlsField(f"lab_{index}_{key}", "ПЗ2", (PZ2_LAB_FIRST_ROW + index - 1, col))
++    for index in range(1, PZ2_LAB_ROW_COUNT + 1)
++    for key, col in (("date", 13), ("result", 22))
++)
++PZ2_ANTHROPOMETRY_KEYS = ("year", "height", "weight", "pulse", "pressure", "other")
++_PZ2_ANTHROPOMETRY_FIELDS = tuple(
++    LegacyXlsField(f"anthropometry_{key}", "ПЗ2", (57 + offset, 54))
++    for offset, key in enumerate(PZ2_ANTHROPOMETRY_KEYS)
++)
++PZ2_HEALTH_GROUPS = ("I", "II", "III", "IV", "V")
++_PZ2_HEALTH_GROUP_FIELDS = tuple(
++    LegacyXlsField(f"health_group_{group}", "ПЗ2", (81, col))
++    for group, col in zip(PZ2_HEALTH_GROUPS, (10, 16, 22, 28, 34))
++)
++_PZ2_MKB_FIELDS = _legacy_fields("ПЗ2", (("mkb_code", (82, 1)),))
++_PZ2_CHAIRMAN_FIELDS = _PZ2_LAB_FIELDS + _PZ2_ANTHROPOMETRY_FIELDS + _PZ2_HEALTH_GROUP_FIELDS + _PZ2_MKB_FIELDS
++
+ _PROF2_FIELDS = _legacy_fields(
+     "Проф2",
+     (
+@@ -682,7 +705,7 @@ LEGACY_XLS_TEMPLATE_SPECS: tuple[LegacyXlsTemplateSpec, ...] = (
+     LegacyXlsTemplateSpec(
+         "Выписка из Амб карты (профа).xls",
+         ("ПЗ2",),
+-        _PZ2_HEADER_FIELDS + _PZ2_DOCTOR_FIELDS + _PZ2_OMS_FIELDS,
++        _PZ2_HEADER_FIELDS + _PZ2_DOCTOR_FIELDS + _PZ2_OMS_FIELDS + _PZ2_CHAIRMAN_FIELDS,
+     ),
+     LegacyXlsTemplateSpec("Справка_342н_псих_освид.xls", ("Проф2",), _PROF2_FIELDS),
+     LegacyXlsTemplateSpec("ПРОФОСМОТР 29Н.xls", ("ПРОФОСМОТР",), _PROF_CONCLUSION_29N_FIELDS),
+@@ -803,7 +826,21 @@ _PZ2_LABELS = {
+ } | {
+     field.field_id: f"ОМС {index}"
+     for index, field in enumerate(_PZ2_OMS_FIELDS, start=1)
+-}
++} | {
++    f"lab_{index}_{key}": f"Анализ {index} {name}"
++    for index in range(1, PZ2_LAB_ROW_COUNT + 1)
++    for key, name in (("date", "дата"), ("result", "результат"))
++} | {
++    "anthropometry_year": "Показатели год",
++    "anthropometry_height": "Рост",
++    "anthropometry_weight": "Вес",
++    "anthropometry_pulse": "ЧСС",
++    "anthropometry_pressure": "АД",
++    "anthropometry_other": "Прочие показатели",
++} | {
++    f"health_group_{group}": f"{group} группа"
++    for group in PZ2_HEALTH_GROUPS
++} | {"mkb_code": "Код по МКБ"}
+ 
+ _PROF2_LABELS = {
+     "reference_date": "Дата справки",
+diff --git a/backend/scripts/add_legacy_xls_markers.py b/backend/scripts/add_legacy_xls_markers.py
+new file mode 100644
+index 0000000..b3938eb
+--- /dev/null
++++ b/backend/scripts/add_legacy_xls_markers.py
+@@ -0,0 +1,432 @@
++"""Вписывает метки новых полей старого бланка XLS прямо в файл, без Excel.
++
++Метки полей шаблонов обычно вписывают через Excel (скрипты .ps1 рядом). Здесь
++Excel нет, а пересохранять книгу через xlutils нельзя: пропадут область
++печати, поля, масштаб и шрифты заказчика. Поэтому скрипт правит сам поток
++Workbook: добавляет строки меток в конец таблицы строк (SST), ставит на клетки
++полей ссылки на них (LABELSST вместо пустой клетки или прежнего текста) и
++пересчитывает смещения, которые от этого сдвинулись (BOUNDSHEET, INDEX,
++DBCELL, EXTSST). Остальные записи книги переносятся байт в байт.
++
++Вписываются только метки полей, которых в файле ещё нет, на клетки
++``source_cell`` спецификации, поэтому повторный запуск ничего не меняет.
++
++    python scripts/add_legacy_xls_markers.py "Выписка из Амб карты (профа).xls" путь/к/файлу.xls ...
++"""
++
++from __future__ import annotations
++
++import math
++import struct
++import sys
++from pathlib import Path
++
++from xlrd.compdoc import CompDoc
++
++BACKEND_DIR = Path(__file__).resolve().parents[1]
++if str(BACKEND_DIR) not in sys.path:
++    sys.path.insert(0, str(BACKEND_DIR))
++
++SECTOR_SIZE = 512
++FREE_SECTOR = 0xFFFFFFFF
++END_OF_CHAIN = 0xFFFFFFFE
++FAT_SECTOR = 0xFFFFFFFD
++MAX_RECORD_DATA = 8224
++
++BOF, EOF, BOUNDSHEET, SST, CONTINUE, EXTSST = 0x0809, 0x000A, 0x0085, 0x00FC, 0x003C, 0x00FF
++INDEX, DBCELL, ROW = 0x020B, 0x00D7, 0x0208
++LABELSST, BLANK, MULBLANK = 0x00FD, 0x0201, 0x00BE
++
++
++# --- Compound file -----------------------------------------------------------
++
++
++def read_compound_streams(file_bytes: bytes) -> tuple[bytes, list[bytearray], dict[str, bytes]]:
++    """Header, directory entries (128 bytes each) and the regular streams by name."""
++    document = CompDoc(file_bytes)
++    if document.sec_size != SECTOR_SIZE:
++        raise ValueError("Поддерживаются только файлы с секторами 512 байт")
++    header = file_bytes[:SECTOR_SIZE]
++    directory_start = struct.unpack_from("<i", header, 0x30)[0]
++    directory = bytearray()
++    sector = directory_start
++    while sector >= 0:
++        offset = (sector + 1) * SECTOR_SIZE
++        directory += file_bytes[offset:offset + SECTOR_SIZE]
++        sector = document.SAT[sector]
++    entries = [bytearray(directory[index:index + 128]) for index in range(0, len(directory), 128)]
++    streams: dict[str, bytes] = {}
++    for entry in entries:
++        entry_type = entry[0x42]
++        name_length = struct.unpack_from("<H", entry, 0x40)[0]
++        name = entry[:max(0, name_length - 2)].decode("utf-16le")
++        size = struct.unpack_from("<I", entry, 0x78)[0]
++        if entry_type == 5 and size:
++            raise ValueError("Файл с мини-потоками не поддерживается")
++        if entry_type == 2 and size:
++            if size < 4096:
++                raise ValueError(f"Поток {name!r} лежит в мини-потоке: не поддерживается")
++            streams[name] = document.get_named_stream(name)[:size]
++    return header, entries, streams
++
++
++def write_compound_file(header: bytes, entries: list[bytearray], streams: dict[str, bytes]) -> bytes:
++    """Build a version-3 compound file: streams, then directory, then FAT."""
++    data_sectors: list[bytes] = []
++    fat_chains: list[tuple[int, int]] = []
++
++    def place(payload: bytes) -> int:
++        start = len(data_sectors)
++        count = max(1, math.ceil(len(payload) / SECTOR_SIZE))
++        padded = payload.ljust(count * SECTOR_SIZE, b"\0")
++        data_sectors.extend(padded[index:index + SECTOR_SIZE] for index in range(0, len(padded), SECTOR_SIZE))
++        fat_chains.append((start, count))
++        return start
++
++    new_entries = [bytearray(entry) for entry in entries]
++    for entry in new_entries:
++        entry_type = entry[0x42]
++        name_length = struct.unpack_from("<H", entry, 0x40)[0]
++        name = entry[:max(0, name_length - 2)].decode("utf-16le")
++        if entry_type == 2 and name in streams:
++            payload = streams[name]
++            struct.pack_into("<I", entry, 0x74, place(payload))
++            struct.pack_into("<II", entry, 0x78, len(payload), 0)
++        elif entry_type == 5:
++            struct.pack_into("<I", entry, 0x74, END_OF_CHAIN)
++            struct.pack_into("<II", entry, 0x78, 0, 0)
++    directory_start = place(b"".join(new_entries))
++
++    fat_count = 1
++    while fat_count * (SECTOR_SIZE // 4) < len(data_sectors) + fat_count:
++        fat_count += 1
++    if fat_count > 109:
++        raise ValueError("Файл слишком велик для заголовка без DIFAT")
++    fat = [FREE_SECTOR] * (fat_count * SECTOR_SIZE // 4)
++    for start, count in fat_chains:
++        for index in range(start, start + count):
++            fat[index] = index + 1 if index + 1 < start + count else END_OF_CHAIN
++    fat_first = len(data_sectors)
++    for index in range(fat_first, fat_first + fat_count):
++        fat[index] = FAT_SECTOR
++
++    new_header = bytearray(header)
++    struct.pack_into("<I", new_header, 0x2C, fat_count)
++    struct.pack_into("<I", new_header, 0x30, directory_start)
++    struct.pack_into("<I", new_header, 0x3C, END_OF_CHAIN)
++    struct.pack_into("<I", new_header, 0x40, 0)
++    struct.pack_into("<I", new_header, 0x44, END_OF_CHAIN)
++    struct.pack_into("<I", new_header, 0x48, 0)
++    difat = [fat_first + index for index in range(fat_count)] + [FREE_SECTOR] * (109 - fat_count)
++    struct.pack_into("<109I", new_header, 0x4C, *difat)
++    fat_bytes = struct.pack(f"<{len(fat)}I", *fat)
++    return bytes(new_header) + b"".join(data_sectors) + fat_bytes
++
++
++# --- BIFF8 workbook stream -----------------------------------------------------
++
++
++def parse_records(stream: bytes) -> list[tuple[int, int, bytes]]:
++    records = []
++    offset = 0
++    while offset + 4 <= len(stream):
++        record_id, length = struct.unpack_from("<HH", stream, offset)
++        records.append((offset, record_id, stream[offset + 4:offset + 4 + length]))
++        offset += 4 + length
++    return records
++
++
++def _sst_string_starts(chunks: list[tuple[int, bytes]], count: int) -> list[tuple[int, int]]:
++    """(chunk index, position in chunk data) of every SST string start.
++
++    ``chunks`` are the SST record data (after its 8-byte header) and the data
++    of its CONTINUE records."""
++    starts: list[tuple[int, int]] = []
++    chunk_index, position = 0, 0
++
++    def take(length: int) -> None:
++        nonlocal chunk_index, position
++        while length:
++            available = len(chunks[chunk_index][1]) - position
++            if available <= 0:
++                chunk_index, position = chunk_index + 1, 0
++                continue
++            step = min(length, available)
++            position += step
++            length -= step
++
++    def read(length: int) -> bytes:
++        nonlocal chunk_index, position
++        if position >= len(chunks[chunk_index][1]):
++            chunk_index, position = chunk_index + 1, 0
++        data = chunks[chunk_index][1][position:position + length]
++        if len(data) != length:
++            raise ValueError("Заголовок строки SST разорван между записями")
++        position += length
++        return data
++
++    for _ in range(count):
++        if position >= len(chunks[chunk_index][1]):
++            chunk_index, position = chunk_index + 1, 0
++        starts.append((chunk_index, position))
++        char_count, flags = struct.unpack("<HB", read(3))
++        runs = struct.unpack("<H", read(2))[0] if flags & 0x08 else 0
++        ext_length = struct.unpack("<I", read(4))[0] if flags & 0x04 else 0
++        wide = bool(flags & 0x01)
++        remaining = char_count
++        while remaining:
++            if position >= len(chunks[chunk_index][1]):
++                chunk_index, position = chunk_index + 1, 0
++                wide = bool(read(1)[0] & 0x01)
++            char_size = 2 if wide else 1
++            fits = (len(chunks[chunk_index][1]) - position) // char_size
++            step = min(remaining, fits)
++            position += step * char_size
++            remaining -= step
++        take(4 * runs + ext_length)
++    return starts
++
++
++def _encode_sst_string(text: str) -> bytes:
++    encoded = text.encode("utf-16le")
++    return struct.pack("<HB", len(text), 0x01) + encoded
++
++
++def add_markers_to_workbook_stream(stream: bytes, sheet_name: str, markers: dict[tuple[int, int], str]) -> bytes:
++    """Put each marker string into its (row, col) cell of ``sheet_name``."""
++    records = parse_records(stream)
++
++    # Sheet substream bounds.
++    sheet_bof = None
++    for _, record_id, data in records:
++        if record_id != BOUNDSHEET:
++            continue
++        name_length, high_byte = data[6], data[7]
++        raw_name = data[8:8 + name_length * (2 if high_byte else 1)]
++        name = raw_name.decode("utf-16le" if high_byte else "latin-1")
++        if name == sheet_name:
++            sheet_bof = struct.unpack_from("<I", data, 0)[0]
++    if sheet_bof is None:
++        raise ValueError(f"Лист {sheet_name!r} не найден")
++    sheet_start = next(index for index, (offset, _, _) in enumerate(records) if offset == sheet_bof)
++    sheet_end = next(index for index in range(sheet_start, len(records)) if records[index][1] == EOF)
++
++    # Shared strings: the new markers go to the end of the table.
++    sst_index = next(index for index, record in enumerate(records) if record[1] == SST)
++    sst_end = sst_index + 1
++    while records[sst_end][1] == CONTINUE:
++        sst_end += 1
++    total_refs, unique_count = struct.unpack_from("<II", records[sst_index][2], 0)
++    marker_items = sorted(markers.items())
++    new_string_index = {cell: unique_count + index for index, (cell, _) in enumerate(marker_items)}
++
++    # Cells of the sheet.
++    pending = dict(new_string_index)
++    added_refs = 0
++    new_sheet_records: list[tuple[int, int, bytes]] = []  # (original offset, id, data)
++    for offset, record_id, data in records[sheet_start:sheet_end + 1]:
++        if record_id == LABELSST:
++            row, col, xf = struct.unpack_from("<HHH", data, 0)
++            if (row, col) in pending:
++                new_sheet_records.append((offset, LABELSST, struct.pack("<HHHI", row, col, xf, pending.pop((row, col)))))
++                continue
++        elif record_id == BLANK:
++            row, col, xf = struct.unpack_from("<HHH", data, 0)
++            if (row, col) in pending:
++                new_sheet_records.append((offset, LABELSST, struct.pack("<HHHI", row, col, xf, pending.pop((row, col)))))
++                added_refs += 1
++                continue
++        elif record_id == MULBLANK:
++            row, first_col = struct.unpack_from("<HH", data, 0)
++            last_col = struct.unpack_from("<H", data, len(data) - 2)[0]
++            xfs = struct.unpack_from(f"<{last_col - first_col + 1}H", data, 4)
++            if any((row, col) in pending for col in range(first_col, last_col + 1)):
++                run: list[tuple[int, int]] = []
++
++                def flush_run() -> None:
++                    if len(run) == 1:
++                        new_sheet_records.append((offset, BLANK, struct.pack("<HHH", row, run[0][0], run[0][1])))
++                    elif run:
++                        new_sheet_records.append((
++                            offset, MULBLANK,
++                            struct.pack(f"<HH{len(run)}HH", row, run[0][0], *(xf for _, xf in run), run[-1][0]),
++                        ))
++                    run.clear()
++
++                for col, xf in zip(range(first_col, last_col + 1), xfs):
++                    if (row, col) in pending:
++                        flush_run()
++                        new_sheet_records.append((offset, LABELSST, struct.pack("<HHHI", row, col, xf, pending.pop((row, col)))))
++                        added_refs += 1
++                    else:
++                        run.append((col, xf))
++                flush_run()
++                continue
++        else:
++            if record_id in (0x0203, 0x027E, 0x00BD, 0x0205, 0x0006, 0x0204) and len(data) >= 4:
++                row, col = struct.unpack_from("<HH", data, 0)
++                if (row, col) in pending:
++                    raise ValueError(f"Клетка {row + 1}:{col + 1} содержит число или формулу")
++        new_sheet_records.append((offset, record_id, data))
++    if pending:
++        missing = ", ".join(f"{row + 1}:{col + 1}" for row, col in sorted(pending))
++        raise ValueError(f"На листе нет записей клеток {missing}")
++
++    # SST: header counts and new CONTINUE records with whole marker strings.
++    sst_data = bytearray(records[sst_index][2])
++    struct.pack_into("<II", sst_data, 0, total_refs + added_refs, unique_count + len(marker_items))
++    sst_records: list[tuple[int, int, bytes]] = [(records[sst_index][0], SST, bytes(sst_data))]
++    sst_records += [(offset, record_id, data) for offset, record_id, data in records[sst_index + 1:sst_end]]
++    chunk = b""
++    for _, text in marker_items:
++        encoded = _encode_sst_string(text)
++        if len(chunk) + len(encoded) > MAX_RECORD_DATA:
++            sst_records.append((-1, CONTINUE, chunk))
++            chunk = b""
++        chunk += encoded
++    if chunk:
++        sst_records.append((-1, CONTINUE, chunk))
++
++    # EXTSST keeps one entry per dsst strings: give it its final size now.
++    string_count = unique_count + len(marker_items)
++    extsst_index = next(index for index, record in enumerate(records) if record[1] == EXTSST)
++    dsst = max(struct.unpack_from("<H", records[extsst_index][2], 0)[0], 8)
++    while math.ceil(string_count / dsst) > 128:
++        dsst += 1
++    extsst_record = (records[extsst_index][0], EXTSST, bytes(2 + 8 * math.ceil(string_count / dsst)))
++    if not sst_end <= extsst_index < sheet_start:
++        raise ValueError("EXTSST стоит не после таблицы строк")
++    new_records = (
++        records[:sst_index] + sst_records + records[sst_end:extsst_index] + [extsst_record]
++        + records[extsst_index + 1:sheet_start] + new_sheet_records + records[sheet_end + 1:]
++    )
++
++    # Old record start -> new record start.
++    positions: dict[int, int] = {}
++    position = 0
++    new_offsets: list[int] = []
++    for offset, _, data in new_records:
++        if offset >= 0 and offset not in positions:
++            positions[offset] = position
++        new_offsets.append(position)
++        position += 4 + len(data)
++    positions.setdefault(len(stream), position)
++
++    def moved(old_position: int) -> int:
++        if old_position not in positions:
++            raise ValueError(f"Смещение {old_position} не указывает на начало записи")
++        return positions[old_position]
++
++    old_by_offset = {offset: index for index, (offset, _, _) in enumerate(records)}
++    patched: list[tuple[int, bytes]] = []
++    for (offset, record_id, data), new_offset in zip(new_records, new_offsets):
++        if record_id == BOUNDSHEET:
++            data = struct.pack("<I", moved(struct.unpack_from("<I", data, 0)[0])) + data[4:]
++        elif record_id == INDEX:
++            count = (len(data) - 16) // 4
++            reserved, row_first, row_last, xf_position = struct.unpack_from("<IIII", data, 0)
++            pointers = struct.unpack_from(f"<{count}I", data, 16)
++            data = struct.pack(
++                f"<IIII{count}I", reserved, row_first, row_last,
++                moved(xf_position) if xf_position else 0, *(moved(pointer) for pointer in pointers),
++            )
++        elif record_id == DBCELL:
++            first_row_back = struct.unpack_from("<I", data, 0)[0]
++            count = (len(data) - 4) // 2
++            row_offsets = struct.unpack_from(f"<{count}H", data, 4)
++            old_first_row = offset - first_row_back
++            # The first cell offset counts from the start of the record that
++            # follows the block's first ROW record.
++            old_base = old_first_row + 4 + len(records[old_by_offset[old_first_row]][2])
++            old_targets = []
++            target = old_base
++            for row_offset in row_offsets:
++                target += row_offset
++                old_targets.append(target)
++            new_first_row = moved(old_first_row)
++            new_base = moved(old_base)
++            new_row_offsets = []
++            previous = new_base
++            for target in old_targets:
++                new_target = moved(target)
++                new_row_offsets.append(new_target - previous)
++                previous = new_target
++            data = struct.pack(f"<I{count}H", new_offset - new_first_row, *new_row_offsets)
++        patched.append((record_id, data))
++
++    # EXTSST: a bucket entry for every dsst-th string. Its size was fixed
++    # before the layout, so only the values are filled in here.
++    sst_positions = [new_offsets[index] for index in range(sst_index, sst_index + len(sst_records))]
++    chunks = [(0, patched[sst_index][1][8:])] + [
++        (0, patched[index][1]) for index in range(sst_index + 1, sst_index + len(sst_records))
++    ]
++    starts = _sst_string_starts(chunks, string_count)
++    for index, (record_id, data) in enumerate(patched):
++        if record_id != EXTSST:
++            continue
++        buckets = []
++        for string_index in range(0, string_count, dsst):
++            chunk_index, chunk_position = starts[string_index]
++            in_record = chunk_position + (12 if chunk_index == 0 else 4)
++            buckets.append(struct.pack("<IHH", sst_positions[chunk_index] + in_record, in_record, 0))
++        patched[index] = (record_id, struct.pack("<H", dsst) + b"".join(buckets))
++
++    output = b"".join(struct.pack("<HH", record_id, len(data)) + data for record_id, data in patched)
++    if len(output) != position:
++        raise ValueError("Размер потока Workbook разошёлся с расчётом смещений")
++    return output
++
++
++def add_markers_to_xls(file_bytes: bytes, sheet_name: str, markers: dict[tuple[int, int], str]) -> bytes:
++    header, entries, streams = read_compound_streams(file_bytes)
++    streams["Workbook"] = add_markers_to_workbook_stream(streams["Workbook"], sheet_name, markers)
++    return write_compound_file(header, entries, streams)
++
++
++def missing_legacy_markers(file_bytes: bytes, spec) -> dict[tuple[str, tuple[int, int]], str]:
++    """Placeholders of the spec fields whose marker is not in the file yet."""
++    import xlrd
++
++    from app.services.new_xls_templates import legacy_xls_markers, legacy_xls_placeholder
++
++    book = xlrd.open_workbook(file_contents=file_bytes, formatting_info=True)
++    texts = [
++        value
++        for sheet in book.sheets()
++        for row_index in range(sheet.nrows)
++        for value in sheet.row_values(row_index)
++        if isinstance(value, str) and value
++    ]
++    return {
++        (field.sheet_name, field.source_cell): legacy_xls_placeholder(spec, field)
++        for field in spec.fields
++        if not any(marker in text for marker in legacy_xls_markers(spec, field) for text in texts)
++    }
++
++
++def main(argv: list[str]) -> int:
++    from app.services.new_xls_templates import LEGACY_XLS_TEMPLATE_BY_FILE
++
++    if len(argv) < 3:
++        print(__doc__)
++        return 2
++    spec = LEGACY_XLS_TEMPLATE_BY_FILE[argv[1].casefold()]
++    for path_text in argv[2:]:
++        path = Path(path_text)
++        file_bytes = path.read_bytes()
++        missing = missing_legacy_markers(file_bytes, spec)
++        if not missing:
++            print(f"{path}: все метки на месте")
++            continue
++        by_sheet: dict[str, dict[tuple[int, int], str]] = {}
++        for (sheet_name, cell), marker in missing.items():
++            by_sheet.setdefault(sheet_name, {})[cell] = marker
++        for sheet_name, sheet_markers in by_sheet.items():
++            file_bytes = add_markers_to_xls(file_bytes, sheet_name, sheet_markers)
++        path.write_bytes(file_bytes)
++        print(f"{path}: вписано меток {len(missing)}")
++    return 0
++
++
++if __name__ == "__main__":
++    raise SystemExit(main(sys.argv))
+diff --git "a/backend/tests/fixtures/saved_in_microsoft_365/\320\222\321\213\320\277\320\270\321\201\320\272\320\260 \320\270\320\267 \320\220\320\274\320\261 \320\272\320\260\321\200\321\202\321\213 (\320\277\321\200\320\276\321\204\320\260).xls" "b/backend/tests/fixtures/saved_in_microsoft_365/\320\222\321\213\320\277\320\270\321\201\320\272\320\260 \320\270\320\267 \320\220\320\274\320\261 \320\272\320\260\321\200\321\202\321\213 (\320\277\321\200\320\276\321\204\320\260).xls"
+index a29fc8db749e941370a78755fe559391b545ddf9..d1a0075981b913b8a418907e9102263e796c0f13 100644
+GIT binary patch
+delta 4311
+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
+
+delta 1300
+zcmZWpTS!z<6y1Bzc(0O@B{|VUEP9w^gpiavqlQ>o=46qDVM!2Cq6WPLDT5e_eloHh
+zR%#L@MUaM$Uui!P_EAVqS@y7}kI6>pp=D0{o(zZEJ*=}2ckQ+Id2uREhE!bD&n%50
+z0Qe+OUpT<H-|siZ|KbN3e-tzp)?#I8SQG8ZqYEqV?A?~JSbH!3@57yziuX6Ie&_(6
+zQ;i+&sEfEc%=W;6@VEe>^%z3uWrRhw2-|DXeX0S&QiIB271+443m0;GAI`$tJlu!-
+zEV+=#_rBu{&h_DRZX%k`(fw%Ux^d}x`Y|TR35gKLh5Z;|<Rr4sD@^GCF2h)^9YEV(
+zWwaMHJqaS=6r}Os0Os4AkOXm1Z*IKNhe>};ng*3g?_hvQD5i6q7xSfTvbk)$B^K-f
+zvsE?iQnL=$aLH#SvYSO#P8h;vqI8&*4yDZE#v!G2{I5LnMJZEE%Bd-8o!N30cVRiC
+zaAQ9%;RQY{qPl24>%)X;gn*F~EttX~m2ns&++H76lguU6?3k(?oysv?Xv5KM{fbd2
+z*=eS1JxyhAa+iF=9F${d`yQ}^n!Z|S7i{4vKd@QYdp{=F^CK9FTRCh5ABt<b$(5r<
+zQ47geQ-~LK$CxZ?%P3Zh#qj9A0?U7jM*-V^VzYQ;m^}0hDSaAta>_4NV~vSt=NM|Z
+zi}S{Wu7|Y&^yJm6`He2|&I};cNoT56@8<pEBF=@Z0De*|_coZ@{di97*G*<rHBnSm
+zI|WxgCYLblCz*gd|Ac5O#}XO0B|9L)sLnM+T1b)FopNE-k$Z?vNbUx6Zk>fREavML
+zGB!HLMC&=~e2TfvO1)UmSAxhk?KqekqeiniT%${PfNyCu4-fJqBOKykBOK-kUBVGw
+zq0=!eb2sbM9URj+7odn-=t3_L(nRl(u@^kjjK4F{1MZe^%9_HZH?Z~E9ExsnkkgWF
+zJU|{<;ZwmgLAT(!;Dw+^VDPUbz81U@^a|bz-U*C{$>4uaV7#($*ZE``v1kp*zmlnp
+Sx_}Sa>1gOn$pm@!jPDQkx2%W&
+
+diff --git a/backend/tests/test_prof_extract_chairman_fields.py b/backend/tests/test_prof_extract_chairman_fields.py
+new file mode 100644
+index 0000000..4bea3c5
+--- /dev/null
++++ b/backend/tests/test_prof_extract_chairman_fields.py
+@@ -0,0 +1,203 @@
++"""Карточка председателя профосмотра печатает исследования в выписку.
++
++Председатель вносит в свою карточку даты и результаты 23 исследований,
++рост, вес, ЧСС, АД, цех/участок, группу здоровья и код МКБ. Всё это выходит
++в «Выписке из амб. карты (профа)», а цех и группа здоровья — ещё и в
++заключении 29Н. Строка, которую председатель не сохранял, печатает
++заготовку бланка («УВ - Белок - Лейкоциты -»).
++"""
++
++from datetime import date
++from pathlib import Path
++from types import SimpleNamespace
++import json
++import re
++import sys
++import tempfile
++import unittest
++
++import xlrd
++
++sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
++
++from app.services.document_generator import (  # noqa: E402
++    PROF_EXTRACT_ANTHROPOMETRY_FIELDS,
++    PROF_EXTRACT_LAB_ROWS,
++    _generate_runtime_xls,
++)
++from app.services.new_xls_templates import (  # noqa: E402
++    LEGACY_XLS_TEMPLATE_BY_FILE,
++    PZ2_LAB_ROW_COUNT,
++    legacy_xls_marker_locations,
++    strip_new_xls_placeholder_padding,
++)
++
++REPOSITORY = Path(__file__).resolve().parents[2]
++EXTRACT_NAME = "Выписка из Амб карты (профа).xls"
++BUNDLED_EXTRACT = REPOSITORY / "assets" / "templates" / "Templates" / EXTRACT_NAME
++CENTER_C_EXTRACT = REPOSITORY / "assets" / "templates" / "Centers" / "center-c" / EXTRACT_NAME
++CONCLUSION_29N = REPOSITORY / "assets" / "templates" / "Templates" / "ПРОФОСМОТР 29Н.xls"
++MODAL_SOURCE = REPOSITORY / "frontend" / "public" / "demo" / "doctor-exam-modal.js"
++
++FIRST_LAB_ROW = 58
++DATE_COL, RESULT_COL = 13, 22
++
++
++def chairman(fields: dict) -> SimpleNamespace:
++    return SimpleNamespace(
++        doctor_role_id="chairman",
++        doctor_name="Сибирцев Вячеслав Александрович",
++        result_text="",
++        diagnosis="",
++        fields_json=fields,
++        is_completed=True,
++        completed_at=None,
++    )
++
++
++def therapist(fields: dict) -> SimpleNamespace:
++    return SimpleNamespace(
++        doctor_role_id="therapist",
++        doctor_name="Казаков И.В.",
++        result_text="",
++        diagnosis="",
++        fields_json=fields,
++        is_completed=True,
++        completed_at=None,
++    )
++
++
++def client() -> SimpleNamespace:
++    return SimpleNamespace(
++        birth_date=date(1990, 1, 2),
++        document_type="Паспорт РФ",
++        admission_category="",
++        legacy_payload_json={},
++        doctor_therapist="",
++    )
++
++
++CONTEXT = {
++    "LastNameCalc": "Проверкин",
++    "FirstNameCalc": "Иван",
++    "PatronymicCalc": "Сергеевич",
++    "ClientCalc": "Проверкин Иван Сергеевич",
++    "CompanyName": "ООО Тест",
++    "Post": "Строитель",
++    "Services": "периодический осмотр",
++}
++
++
++def print_template(template: Path, exams: list, print_variant: str | None = "ambulatory_extract", sheet="ПЗ2"):
++    with tempfile.TemporaryDirectory() as temporary_dir:
++        output_path = Path(temporary_dir) / template.name
++        _generate_runtime_xls(
++            template,
++            output_path,
++            dict(CONTEXT),
++            client(),
++            SimpleNamespace(encounter_date=date(2026, 12, 7)),
++            {"exams": exams},
++            print_variant=print_variant,
++        )
++        printed = xlrd.open_workbook(str(output_path)).sheet_by_name(sheet)
++
++        def value(row, col):
++            return strip_new_xls_placeholder_padding(str(printed.cell_value(row, col))).strip()
++
++        return value
++
++
++class ExtractTemplateMarkerTests(unittest.TestCase):
++    def test_bundled_and_center_copies_carry_every_extract_marker(self):
++        spec = LEGACY_XLS_TEMPLATE_BY_FILE[EXTRACT_NAME.casefold()]
++        for path in (BUNDLED_EXTRACT, CENTER_C_EXTRACT):
++            with self.subTest(path=path.parent.name):
++                book = xlrd.open_workbook(str(path), formatting_info=True)
++                locations = legacy_xls_marker_locations(book, spec)
++                for index in range(1, PZ2_LAB_ROW_COUNT + 1):
++                    row = FIRST_LAB_ROW + index - 1
++                    self.assertEqual(locations[f"lab_{index}_date"], ("ПЗ2", row, DATE_COL))
++                    self.assertEqual(locations[f"lab_{index}_result"], ("ПЗ2", row, RESULT_COL))
++                self.assertEqual(locations["mkb_code"], ("ПЗ2", 82, 1))
++
++    def test_lab_rows_follow_the_blank(self):
++        self.assertEqual(len(PROF_EXTRACT_LAB_ROWS), PZ2_LAB_ROW_COUNT)
++        sheet = xlrd.open_workbook(str(BUNDLED_EXTRACT)).sheet_by_name("ПЗ2")
++        titles = [str(sheet.cell_value(FIRST_LAB_ROW + index, 3)) for index in range(PZ2_LAB_ROW_COUNT)]
++        self.assertTrue(titles[0].startswith("ОАК"))
++        self.assertEqual(titles[2], "ЭКГ")
++        self.assertTrue(titles[15].startswith("ФЛГ"))
++        self.assertEqual(titles[22], "Прочие")
++
++
++class ExtractChairmanFieldTests(unittest.TestCase):
++    def test_unsaved_card_prints_the_blank_hints(self):
++        for template in (BUNDLED_EXTRACT, CENTER_C_EXTRACT):
++            with self.subTest(template=template.parent.name):
++                value = print_template(template, [])
++                for index, (_, hint) in enumerate(PROF_EXTRACT_LAB_ROWS):
++                    self.assertEqual(value(FIRST_LAB_ROW + index, RESULT_COL), hint)
++                    self.assertEqual(value(FIRST_LAB_ROW + index, DATE_COL), "")
++                self.assertEqual([value(81, col) for col in (10, 16, 22, 28, 34)],
++                                 ["I группа", "II группа", "III группа", "IV группа", "V группа"])
++                self.assertEqual(value(82, 1), "Код по МКБ - Х")
++                self.assertEqual(value(57, 54), "")
++
++    def test_chairman_card_values_reach_the_extract(self):
++        fields = {
++            "labOamDate": "01.12.2026",
++            "labOamResult": "УВ - 1015  Белок - нет  Лейкоциты - 2",
++            "labBxSugarResult": "",
++            "ekg": "ЭКГ от 02.12.2026",
++            "ekgConclusion": "Ритм синусовый, ЧСС 72",
++            "fluorography": "ФЛГ от 03.11.2026 норма",
++            "labOtherResult": "Анализ на ковид отрицательный",
++            "profHeight": "176",
++            "profWeight": "81",
++            "profBloodPressure": "125/80",
++            "healthGroup": "II группа",
++            "mkb10": "Z00.0",
++            "workshop": "Цех № 3, участок сборки",
++        }
++        exams = [chairman(fields), therapist({"pulse": "68 уд/мин, ритмичный", "height": "180"})]
++        for template in (BUNDLED_EXTRACT, CENTER_C_EXTRACT):
++            with self.subTest(template=template.parent.name):
++                value = print_template(template, exams)
++                self.assertEqual(value(59, DATE_COL), "01.12.2026")
++                self.assertEqual(value(59, RESULT_COL), "УВ - 1015  Белок - нет  Лейкоциты - 2")
++                # Сохранённая пустой строка печатается пустой, а не заготовкой.
++                self.assertEqual(value(61, RESULT_COL), "")
++                # ЭКГ и ФЛГ без своих строк берут поля карточки и дату из них.
++                self.assertEqual((value(60, DATE_COL), value(60, RESULT_COL)), ("02.12.2026", "Ритм синусовый, ЧСС 72"))
++                self.assertEqual((value(73, DATE_COL), value(73, RESULT_COL)), ("03.11.2026", "ФЛГ от 03.11.2026 норма"))
++                self.assertEqual(value(80, RESULT_COL), "Анализ на ковид отрицательный")
++                # Показатели: председатель, а пустое — у терапевта; год — год осмотра.
++                self.assertEqual([value(57 + offset, 54) for offset in range(5)], ["2026", "176", "81", "68", "125/80"])
++                self.assertEqual(value(81, 16), "✓ II группа")
++                self.assertEqual(value(81, 10), "I группа")
++                self.assertEqual(value(82, 1), "Код по МКБ - Х Z00.0")
++                self.assertEqual(value(41, 17), "Цех № 3, участок сборки")
++
++    def test_conclusion_29n_takes_workshop_and_health_group_from_the_card(self):
++        exams = [chairman({"workshop": "Участок 5", "healthGroup": "III группа"})]
++        value = print_template(CONCLUSION_29N, exams, print_variant=None, sheet="ПРОФОСМОТР")
++        self.assertEqual(value(26, 6), "Участок 5")
++        self.assertEqual(value(34, 14), "III")
++
++
++class ChairmanCardMatchesTheBlankTests(unittest.TestCase):
++    """Карточка показывает те же строки и заготовки, что печатает выписка."""
++
++    def test_card_lab_rows_match_the_print(self):
++        source = MODAL_SOURCE.read_text(encoding="utf-8")
++        match = re.search(r"const PROF_LAB_ROWS = (\[.*?\]);", source, re.S)
++        self.assertIsNotNone(match, "нет PROF_LAB_ROWS в doctor-exam-modal.js")
++        rows = json.loads(match.group(1))
++        self.assertEqual([(row["key"], row["hint"]) for row in rows], list(PROF_EXTRACT_LAB_ROWS))
++        for field_key in PROF_EXTRACT_ANTHROPOMETRY_FIELDS.values():
++            self.assertIn(f'"{field_key}"', source)
++
++
++if __name__ == "__main__":
++    unittest.main()
+diff --git a/frontend/public/demo/app.js b/frontend/public/demo/app.js
+index afdff35..c7e4a1c 100644
+--- a/frontend/public/demo/app.js
++++ b/frontend/public/demo/app.js
+@@ -15218,6 +15218,8 @@ function bindContentEvents() {
+       // В обращении ЛМК окно печати показывает только типографский бланк ЛМК:
+       // документы профосмотра (29Н) остаются в окне печати профосмотра.
+       const showProfDocuments = getChairmanFormConfigForVisit(visit).type !== "lmk";
++      // Карточка профосмотра печатает только документы профосмотра: бланка ЛМК в её окне нет.
++      const profOnlyMenu = !certificateTemplateMenu && getChairmanFormConfigForVisit(visit).type === "prof";
+       let selectedCertificateType = certificatePrintGroup?.currentType || "";
+       let selectedCertificateSeries = getChairmanCertificatePrintSeries(selectedCertificateType, client);
+       let selectedBlankSeries = "ЛМК";
+@@ -15293,6 +15295,25 @@ function bindContentEvents() {
+             </div>
+             ${certificatePrintGroup.items.map(([type, label]) => `<button type="button" class="driver-print-classic__button chairman-print-results__wide" data-chairman-print-menu-kind="${escapeHtml(type)}_certificate">${escapeHtml(label)}</button>`).join("")}
+           </div>
++        `
++          : profOnlyMenu
++          ? `
++          <div class="driver-print-classic chairman-print-results chairman-print-results--prof">
++            ${renderPrintCenterContext(centerName)}
++            <input class="driver-print-classic__fio" value="${escapeHtml(client?.fullName || "Клиент")}" readonly />
++
++            <div class="chairman-print-results__section chairman-print-results__section--automatic">
++              <div class="driver-print-classic__caption">Документы профосмотра — номер присваивается автоматически:</div>
++              <div class="driver-print-classic__lookup chairman-print-results__auto-lookup">
++                <input class="driver-print-classic__input driver-print-classic__input--series" value="29Н" aria-label="Серия документов профосмотра" readonly />
++                <input class="driver-print-classic__input chairman-print-results__auto-number" value="При печати" aria-label="Автоматический номер документа" readonly />
++              </div>
++            </div>
++            <button type="button" class="driver-print-classic__button chairman-print-results__wide" data-chairman-print-menu-kind="prof_conclusion">Проф. осмотр</button>
++            <button type="button" class="driver-print-classic__button chairman-print-results__wide" data-chairman-print-menu-kind="prof_ambulatory_extract">Выписка из амбулаторной карты</button>
++            <button type="button" class="driver-print-classic__button chairman-print-results__wide" data-chairman-print-menu-kind="prof_ambulatory">Амб. Карта 25У</button>
++            <button type="button" class="driver-print-classic__button chairman-print-results__wide chairman-print-results__wide--right" disabled>Результат ЭКГ</button>
++          </div>
+         `
+           : `
+           <div class="driver-print-classic chairman-print-results chairman-print-results--lmk">
+diff --git a/frontend/public/demo/doctor-exam-modal.js b/frontend/public/demo/doctor-exam-modal.js
+index ef30e49..6cfc6d9 100644
+--- a/frontend/public/demo/doctor-exam-modal.js
++++ b/frontend/public/demo/doctor-exam-modal.js
+@@ -1447,6 +1447,218 @@
+     `;
+   }
+ 
++  // Таблица «Лабораторные и инструментальные исследования» выписки из амб.
++  // карты профа: строки в порядке бланка, ключ полей карточки (<ключ>Date,
++  // <ключ>Result) и заготовка результата из бланка. Тот же список печатает
++  // сервер (PROF_EXTRACT_LAB_ROWS в document_generator.py), тест сверяет их.
++  const PROF_LAB_ROWS = [
++    {"key": "labOak", "title": "ОАК (клин. + тромбоциты + ретикулоциты)", "hint": ""},
++    {"key": "labOam", "title": "ОАМ", "hint": "УВ -        Белок -        Лейкоциты -"},
++    {"key": "labEkg", "title": "ЭКГ", "hint": ""},
++    {"key": "labBxSugar", "title": "Б/Х (сахар, холестерин)", "hint": "Хол-ин:        ммоль/л; Гл-за:        ммоль/л"},
++    {"key": "labBxLiver", "title": "Б/Х (АЛТ, АСТ, билирубин)", "hint": "АЛТ -        ед/л; АСТ -        ед/л"},
++    {"key": "labSpirometry", "title": "ФВД (спирография)", "hint": "ЖЕЛ -        %"},
++    {"key": "labPerimetry", "title": "Периметрия", "hint": "Поля зрения соответствуют норме"},
++    {"key": "labTonometry", "title": "Тонометрия", "hint": "OD:        мм.рт.ст.; OS:        мм.рт.ст."},
++    {"key": "labDynamometry", "title": "Динамометрия", "hint": "Правая кисть:        Левая кисть:"},
++    {"key": "labRw", "title": "Кровь на RW", "hint": "RW от:"},
++    {"key": "labHiv", "title": "Кровь на ВИЧ", "hint": "Форма 50 от:"},
++    {"key": "labHepatitis", "title": "Кровь на маркёры гепатитов В и С", "hint": "HBsAg -        HCV -"},
++    {"key": "labTyphoid", "title": "Кровь на брюшной тиф", "hint": "не обнаружено"},
++    {"key": "labStaphylococcus", "title": "Мазок из зева и носа на стафилококк", "hint": "S. aureus - не обнаружено"},
++    {"key": "labCytology", "title": "Мазок на цитологию и степень чистоты", "hint": ""},
++    {"key": "labFluorography", "title": "ФЛГ лёгких, рентгенография грудной клетки", "hint": ""},
++    {"key": "labStoolBacteria", "title": "Кал на баканализ", "hint": ""},
++    {"key": "labStoolHelminths", "title": "Кал на яйца гельминтов и простейшие", "hint": ""},
++    {"key": "labEnterobiasis", "title": "Соскоб на энтеробиоз", "hint": ""},
++    {"key": "labAudiometry", "title": "Аудиометрия", "hint": "AD:        Дц; AS:        Дц."},
++    {"key": "labUltrasound", "title": "УЗИ органов брюшной полости", "hint": "Без патологии/"},
++    {"key": "labFgds", "title": "ФГДС", "hint": "Без патологии/"},
++    {"key": "labOther", "title": "Прочие", "hint": ""}
++  ];
++  // Строки ЭКГ и ФЛГ без своего результата печатают поля карточки выше.
++  const PROF_LAB_FALLBACK_HINTS = {
++    labEkg: "из «Заключение ЭКГ»",
++    labFluorography: "из «Флюорография»",
++  };
++  // Первый столбец таблицы «Годы» выписки. Пустые рост, вес, ЧСС и АД
++  // печатаются из карточки терапевта, пустой год — год осмотра.
++  const PROF_INDICATOR_FIELDS = [
++    ["profIndicatorsYear", "Год", "год осмотра"],
++    ["profHeight", "Рост", "терапевт"],
++    ["profWeight", "Вес", "терапевт"],
++    ["profPulse", "ЧСС", "терапевт"],
++    ["profBloodPressure", "АД", "терапевт"],
++    ["profOtherIndicators", "Прочие", ""],
++  ];
++  const PROF_HEALTH_GROUPS = ["I группа", "II группа", "III группа", "IV группа", "V группа"];
++
++  // Карточка председателя профосмотра 29Н: компактная, в две колонки. Слева
++  // данные заключения, справа исследования и показатели выписки из амб. карты.
++  // Номера логотипа и аттестационной комиссии и категории ВУ профосмотру не нужны.
++  function renderProfChairmanClassic(template, exam, client, chairmanInfo) {
++    const fields = exam.fields || {};
++    const fullName = client?.fullName || client?.name || client?.fio || "Клиент";
++    const value = (key, fallback = "") => String(fields[key] ?? fallback ?? "");
++    const fieldOptions = (key) => template.fields?.find((field) => field.key === key)?.options || [];
++    const select = (name, current, options, emptyLabel = null) => {
++      const currentValue = String(current ?? "");
++      const list = currentValue && !options.includes(currentValue) ? [...options, currentValue] : options;
++      return `
++        <select class="doctor-classic-select" name="${escapeHtml(name)}">
++          ${emptyLabel === null ? "" : `<option value="" ${currentValue ? "" : "selected"}>${escapeHtml(emptyLabel)}</option>`}
++          ${list.map((option) => `<option value="${escapeHtml(option)}" ${option === currentValue ? "selected" : ""}>${escapeHtml(option)}</option>`).join("")}
++        </select>
++      `;
++    };
++    const input = (name, current, attributes = "") =>
++      `<input class="doctor-classic-input" type="text" name="${escapeHtml(name)}" value="${escapeHtml(current)}" ${attributes} />`;
++    const row = (label, control, extraClass = "") => `
++      <div class="prof-chairman-row ${extraClass}">
++        <label class="prof-chairman-label">${escapeHtml(label)}</label>
++        <div class="prof-chairman-control">${control}</div>
++      </div>
++    `;
++    const conclusion = fields.conclusion ?? "Годен";
++    const chairmanTitle = chairmanInfo.label || template.name;
++    const templateLabel = chairmanInfo.templateName || "шаблон будет выбран по услуге";
++
++    const labRows = PROF_LAB_ROWS.map(({ key, title, hint }, index) => {
++      const resultKey = `${key}Result`;
++      const fallbackHint = PROF_LAB_FALLBACK_HINTS[key];
++      return `
++        <tr>
++          <td class="prof-lab-table__number">${index + 1}</td>
++          <td class="prof-lab-table__title" title="${escapeHtml(title)}">${escapeHtml(title)}</td>
++          <td><input class="doctor-classic-input" type="text" name="${key}Date" data-date-mask value="${escapeHtml(value(`${key}Date`))}" aria-label="${escapeHtml(title)}: дата" /></td>
++          <td><input class="doctor-classic-input" type="text" name="${resultKey}" value="${escapeHtml(fields[resultKey] ?? hint)}" ${fallbackHint ? `placeholder="${escapeHtml(fallbackHint)}"` : ""} aria-label="${escapeHtml(title)}: результат" /></td>
++        </tr>
++      `;
++    }).join("");
++
++    return `
++      <div class="doctor-classic-backdrop" data-doctor-exam-modal>
++        <div class="chairman-window prof-chairman-window">
++          <div class="doctor-classic-titlebar">
++            <div class="doctor-classic-title doctor-classic-title--stacked">
++              <span>${escapeHtml(chairmanTitle)}</span>
++              <small>${escapeHtml(templateLabel)}</small>
++            </div>
++            <button type="button" class="doctor-classic-close" data-doctor-exam-close>×</button>
++          </div>
++
++          <form
++            class="chairman-form chairman-form--prof prof-chairman-form"
++            data-doctor-exam-form
++            data-exam-id="${escapeHtml(exam.id)}"
++            data-doctor-role-id="${escapeHtml(template.id)}"
++            data-chairman-form-type="prof"
++          >
++            <section class="prof-chairman-main">
++              <div class="prof-chairman-row prof-chairman-row--person">
++                <label class="prof-chairman-label">Ф.И.О.</label>
++                <div class="prof-chairman-control prof-chairman-person">
++                  <input class="doctor-classic-input doctor-classic-input--fio" type="text" name="patientFullName" value="${escapeHtml(fullName)}" readonly />
++                  <span class="prof-chairman-inline-label">дата рожд.</span>
++                  ${birthDateStatic(client)}
++                </div>
++              </div>
++
++              <div class="prof-chairman-row prof-chairman-row--requirements">
++                <label class="prof-chairman-label">Пункты вредности:</label>
++                <div class="prof-chairman-control chairman-requirements-control">
++                  <textarea class="doctor-classic-textarea chairman-textarea" name="medicalRequirements" rows="2" data-medical-requirements-input>${escapeHtml(value("medicalRequirements"))}</textarea>
++                  <button
++                    type="button"
++                    class="chairman-requirements-picker-btn"
++                    data-medical-requirements-open
++                    title="Выбрать из сохраненных"
++                    aria-label="Выбрать из сохраненных"
++                  >...</button>
++                </div>
++              </div>
++
++              ${row("Цех/участок:", `
++                <div class="prof-chairman-pair">
++                  ${input("workshop", value("workshop"))}
++                  ${renderCheckboxField("hasGlasses", !!fields.hasGlasses, "очки")}
++                  ${renderCheckboxField("hasHearingAid", !!fields.hasHearingAid, "слух. аппарат")}
++                </div>
++              `)}
++              ${row("ЭКГ:", input("ekg", value("ekg")))}
++              ${row("Заключение ЭКГ:", `<textarea class="doctor-classic-textarea chairman-textarea" name="ekgConclusion" rows="2">${escapeHtml(value("ekgConclusion"))}</textarea>`)}
++              ${row("Флюорография:", input("fluorography", value("fluorography")))}
++              ${row("Группа крови:", `
++                <div class="prof-chairman-pair prof-chairman-pair--blood">
++                  ${select("bloodGroup", fields.bloodGroup ?? "0 (I)", fieldOptions("bloodGroup"))}
++                  ${select("rhesusFactor", fields.rhesusFactor ?? "Rh(+)", fieldOptions("rhesusFactor"))}
++                  <input class="doctor-classic-input" type="text" name="bloodSource" value="${escapeHtml(value("bloodSource"))}" placeholder="откуда данные" aria-label="кровь - откуда данные" />
++                </div>
++              `)}
++              <div class="prof-chairman-flags">
++                ${renderCheckboxField("vaccinationRefusal", !!fields.vaccinationRefusal, "Подписан отказ от прививок")}
++                ${renderCheckboxField("needsKekReferral", !!fields.needsKekReferral, "Нуждается в направлении на КЭК")}
++              </div>
++              ${row("Дата экзамена:", `
++                <div class="prof-chairman-pair prof-chairman-pair--exam">
++                  ${input("examDate", value("examDate"), "data-date-mask")}
++                  <span class="prof-chairman-inline-label">МКБ10:</span>
++                  ${input("mkb10", value("mkb10"))}
++                </div>
++              `)}
++              ${row("Группа здоровья:", select("healthGroup", fields.healthGroup ?? "", PROF_HEALTH_GROUPS, "— из медкарты —"))}
++              ${row("Диагноз:", `<textarea class="doctor-classic-textarea chairman-textarea" name="diagnosis" rows="2">${escapeHtml(value("diagnosis"))}</textarea>`)}
++              ${row("Заключение:", `
++                <div class="prof-chairman-pair prof-chairman-pair--conclusion">
++                  <span class="prof-chairman-inline-label">Срок</span>
++                  ${select("validity", fields.validity ?? "", fieldOptions("validity"))}
++                  <span class="prof-chairman-inline-label">орган.</span>
++                  ${select("organ", fields.organ ?? "", fieldOptions("organ"))}
++                  <span class="prof-chairman-radios">
++                    <label class="doctor-classic-radio">
++                      <input type="radio" name="conclusion" value="Годен" ${conclusion === "Годен" ? "checked" : ""} />
++                      <span>Годен</span>
++                    </label>
++                    <label class="doctor-classic-radio">
++                      <input type="radio" name="conclusion" value="Не годен" ${conclusion === "Не годен" ? "checked" : ""} />
++                      <span>Не годен</span>
++                    </label>
++                  </span>
++                </div>
++              `)}
++              ${row("Примечание:", `<textarea class="doctor-classic-textarea chairman-textarea" name="note" rows="2">${escapeHtml(value("note") === "прио/" ? "" : value("note"))}</textarea>`)}
++
++              <div class="chairman-actions prof-chairman-actions">
++                <button type="submit" class="chairman-action-btn">Сохранить</button>
++                <button type="button" class="chairman-action-btn" data-doctor-exam-close>Отмена</button>
++              </div>
++            </section>
++
++            <section class="prof-chairman-side">
++              <div class="prof-chairman-side__title">Лабораторные и инструментальные исследования</div>
++              <table class="prof-lab-table">
++                <thead>
++                  <tr><th>№</th><th>Исследование</th><th>Дата</th><th>Результат</th></tr>
++                </thead>
++                <tbody>${labRows}</tbody>
++              </table>
++
++              <div class="prof-chairman-side__title">Показатели (в выписку, первый год)</div>
++              <div class="prof-indicators">
++                ${PROF_INDICATOR_FIELDS.map(([key, label, placeholder]) => `
++                  <label class="prof-indicators__item">
++                    <span>${escapeHtml(label)}</span>
++                    <input class="doctor-classic-input" type="text" name="${key}" value="${escapeHtml(value(key))}" ${placeholder ? `placeholder="${escapeHtml(placeholder)}"` : ""} />
++                  </label>
++                `).join("")}
++              </div>
++            </section>
++          </form>
++        </div>
++      </div>
++    `;
++  }
++
+   function renderChairmanClassic(template, exam, client) {
+     const fields = exam.fields || {};
+     const fullName = client?.fullName || client?.name || client?.fio || "Клиент";
+@@ -1468,6 +1680,9 @@
+     if (chairmanType === "certificate095") {
+       return renderCertificate095ChairmanClassic(template, exam, client, chairmanInfo);
+     }
++    if (chairmanType === "prof") {
++      return renderProfChairmanClassic(template, exam, client, chairmanInfo);
++    }
+     const keepEkgFieldsManual = ["lmk", "prof"].includes(chairmanType);
+     const ekgValue = emptyLegacyValue(fields.ekg, ['Медицинский центр ООО "ЦМО "ЮЛМЕД" ЭКГ от 07.04.2025']);
+     const examDateValue = fields.examDate ?? "";
+diff --git a/frontend/public/demo/index.html b/frontend/public/demo/index.html
+index 0e5a335..82432c0 100644
+--- a/frontend/public/demo/index.html
++++ b/frontend/public/demo/index.html
+@@ -4,7 +4,7 @@
+     <meta charset="UTF-8" />
+     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+     <title>MedCenters Demo</title>
+-    <link rel="stylesheet" href="./styles.css?v=20261207-journal-service-filter-v1" />
++    <link rel="stylesheet" href="./styles.css?v=20261207-prof-chairman-labs-v1" />
+   </head>
+   <body>
+     <div class="app-shell">
+@@ -100,10 +100,10 @@
+     <script src="./work-status.js?v=20261108-marks-work-status-v1"></script>
+     <script src="./audit-journal.js?v=20261205-set-shift-cycle-day-v1"></script>
+     <script src="./print-agents.js?v=20261205-print-on-this-pc-v1"></script>
+-    <script src="./app.js?v=20261207-journal-service-filter-v1"></script>
++    <script src="./app.js?v=20261207-prof-chairman-labs-v1"></script>
+     <script src="./blanks-page.js?v=20261205-driver-duplicate-v1"></script>
+     <script src="./services-page.js?v=20261030-semd-services-group-v1"></script>
+     <script src="./client-modal.js?v=20261207-district-word-v1"></script>
+-    <script src="./doctor-exam-modal.js?v=20261204-driver-chairman-no-restrictions-v1"></script>
++    <script src="./doctor-exam-modal.js?v=20261207-prof-chairman-labs-v1"></script>
+   </body>
+ </html>
+diff --git a/frontend/public/demo/styles.css b/frontend/public/demo/styles.css
+index 5de1c5f..ac3118d 100644
+--- a/frontend/public/demo/styles.css
++++ b/frontend/public/demo/styles.css
+@@ -8291,3 +8291,248 @@ table.wst-marks__table td:last-child,
+   border-radius: 0;
+   font: 12px/1.25 "Arial Cyr", Arial, sans-serif;
+ }
++
++/* Карточка председателя профосмотра 29Н: две колонки, слева заключение,
++   справа исследования и показатели выписки из амб. карты. */
++.prof-chairman-window {
++  width: min(1360px, 98vw);
++}
++
++.prof-chairman-form {
++  display: grid;
++  grid-template-columns: minmax(400px, 0.9fr) minmax(520px, 1.1fr);
++  gap: 14px;
++  align-items: start;
++  padding: 10px 14px 12px;
++  font-size: 13px;
++}
++
++.prof-chairman-main,
++.prof-chairman-side {
++  display: grid;
++  gap: 5px;
++  min-width: 0;
++}
++
++.prof-chairman-row {
++  display: grid;
++  grid-template-columns: 118px minmax(0, 1fr);
++  gap: 8px;
++  align-items: center;
++}
++
++.prof-chairman-row--requirements {
++  align-items: start;
++}
++
++.prof-chairman-label {
++  font-size: 12px;
++  font-weight: 600;
++  color: #1d2b36;
++  line-height: 1.15;
++}
++
++.prof-chairman-control {
++  min-width: 0;
++}
++
++.prof-chairman-form .doctor-classic-input,
++.prof-chairman-form .doctor-classic-select {
++  min-height: 0;
++  height: 28px;
++  padding: 3px 7px;
++  font-size: 13px;
++  width: 100%;
++  box-sizing: border-box;
++}
++
++.prof-chairman-form .chairman-textarea {
++  min-height: 0;
++  height: 46px;
++  padding: 4px 7px;
++  font-size: 13px;
++  width: 100%;
++  box-sizing: border-box;
++  resize: vertical;
++}
++
++.prof-chairman-form .chairman-requirements-control {
++  display: grid;
++  grid-template-columns: minmax(0, 1fr) 38px;
++  gap: 6px;
++}
++
++.prof-chairman-form .chairman-requirements-picker-btn {
++  height: 46px;
++  min-height: 0;
++  width: 38px;
++}
++
++.prof-chairman-person,
++.prof-chairman-pair {
++  display: flex;
++  align-items: center;
++  gap: 6px;
++  min-width: 0;
++}
++
++.prof-chairman-person .doctor-classic-input--fio {
++  flex: 1 1 auto;
++}
++
++.prof-chairman-person .doctor-classic-static {
++  flex: 0 0 104px;
++  height: 28px;
++  line-height: 20px;
++  padding: 3px 7px;
++  font-size: 13px;
++  box-sizing: border-box;
++}
++
++.prof-chairman-inline-label {
++  flex: 0 0 auto;
++  font-size: 12px;
++  color: #4a5b68;
++  white-space: nowrap;
++}
++
++.prof-chairman-pair > .doctor-classic-input {
++  flex: 1 1 auto;
++}
++
++.prof-chairman-pair--blood > .doctor-classic-select {
++  flex: 0 0 96px;
++}
++
++.prof-chairman-pair--exam > .doctor-classic-input:first-child {
++  flex: 0 0 118px;
++}
++
++.prof-chairman-pair--conclusion {
++  flex-wrap: nowrap;
++}
++
++.prof-chairman-pair--conclusion > .doctor-classic-select {
++  flex: 1 1 0;
++  width: auto;
++  min-width: 70px;
++}
++
++.prof-chairman-radios {
++  display: inline-flex;
++  gap: 10px;
++  white-space: nowrap;
++}
++
++.prof-chairman-form .chairman-checkbox {
++  min-height: 0;
++  padding: 2px 4px;
++  font-size: 12px;
++  white-space: nowrap;
++  display: inline-flex;
++  align-items: center;
++  gap: 4px;
++}
++
++.prof-chairman-form .chairman-checkbox input {
++  width: 15px;
++  height: 15px;
++  margin: 0;
++}
++
++.prof-chairman-flags {
++  display: flex;
++  flex-wrap: wrap;
++  gap: 2px 12px;
++  padding-left: 122px;
++}
++
++.prof-chairman-form .doctor-classic-radio {
++  display: inline-flex;
++  align-items: center;
++  gap: 4px;
++  font-size: 13px;
++  font-weight: 600;
++}
++
++.prof-chairman-actions {
++  display: flex;
++  justify-content: flex-end;
++  gap: 8px;
++  margin-top: 4px;
++}
++
++.prof-chairman-side__title {
++  font-size: 12px;
++  font-weight: 700;
++  letter-spacing: 0.02em;
++  text-transform: uppercase;
++  color: #17304a;
++  margin-top: 2px;
++}
++
++.prof-lab-table {
++  width: 100%;
++  border-collapse: collapse;
++  table-layout: fixed;
++  font-size: 12px;
++}
++
++.prof-lab-table th {
++  padding: 3px 4px;
++  font-size: 11px;
++  font-weight: 600;
++  color: #4a5b68;
++  text-align: left;
++  border-bottom: 1px solid rgba(23, 48, 74, 0.2);
++}
++
++.prof-lab-table th:nth-child(1) { width: 22px; }
++.prof-lab-table th:nth-child(2) { width: 34%; }
++.prof-lab-table th:nth-child(3) { width: 94px; }
++
++.prof-lab-table td {
++  padding: 1px 2px;
++  border-bottom: 1px solid rgba(23, 48, 74, 0.08);
++  vertical-align: middle;
++}
++
++.prof-lab-table__number {
++  text-align: right;
++  color: #6b7a86;
++  padding-right: 4px;
++}
++
++.prof-lab-table__title {
++  line-height: 1.1;
++  overflow: hidden;
++  text-overflow: ellipsis;
++  white-space: nowrap;
++}
++
++.prof-chairman-form .prof-lab-table .doctor-classic-input {
++  height: 23px;
++  padding: 1px 5px;
++  font-size: 12px;
++  border-radius: 5px;
++}
++
++.prof-indicators {
++  display: grid;
++  grid-template-columns: repeat(6, minmax(0, 1fr));
++  gap: 6px;
++}
++
++.prof-indicators__item {
++  display: grid;
++  gap: 2px;
++  font-size: 11px;
++  font-weight: 600;
++  color: #4a5b68;
++}
++
++@media (max-width: 1080px) {
++  .prof-chairman-form {
++    grid-template-columns: 1fr;
++  }
++}
+diff --git a/frontend/tests/journal-service-filter.test.mjs b/frontend/tests/journal-service-filter.test.mjs
+index f38be39..2e4d216 100644
+--- a/frontend/tests/journal-service-filter.test.mjs
++++ b/frontend/tests/journal-service-filter.test.mjs
+@@ -113,5 +113,5 @@ test("список услуг стоит в заголовке столбца к
+   const clearHandler = appSource.slice(appSource.indexOf('getElementById("clearClientPeriodFilterButton")'));
+   assert.match(clearHandler.slice(0, 800), /appState\.clientServiceFilter = "";/);
+   assert.match(appSource, /clientServiceFilter: appState\.clientServiceFilter,/);
+-  assert.match(indexSource, /app\.js\?v=20261207-journal-service-filter-v1/);
++  assert.match(indexSource, /app\.js\?v=\d{8}-[\w-]+/);
+ });
+diff --git a/frontend/tests/prof-chairman-card.test.mjs b/frontend/tests/prof-chairman-card.test.mjs
+new file mode 100644
+index 0000000..8733c2e
+--- /dev/null
++++ b/frontend/tests/prof-chairman-card.test.mjs
+@@ -0,0 +1,104 @@
++import assert from "node:assert/strict";
++import { readFileSync } from "node:fs";
++import test from "node:test";
++import vm from "node:vm";
++import { fileURLToPath } from "node:url";
++import { dirname, resolve } from "node:path";
++
++const testDir = dirname(fileURLToPath(import.meta.url));
++const modalSource = readFileSync(resolve(testDir, "../public/demo/doctor-exam-modal.js"), "utf8");
++const appSource = readFileSync(resolve(testDir, "../public/demo/app.js"), "utf8");
++const indexSource = readFileSync(resolve(testDir, "../public/demo/index.html"), "utf8");
++
++// Карточка председателя профосмотра отрисовывается настоящим кодом окна.
++function renderProfCard(fields = {}) {
++  const window = {
++    appState: { doctorExamModal: { isOpen: true, clientId: 7, visitId: "visit-1", doctorRoleId: "chairman" } },
++    getDoctorTemplate: () => ({
++      id: "chairman",
++      name: "Председатель",
++      layout: "chairmanClassic",
++      fields: [
++        { key: "validity", options: ["6 мес", "1 год"] },
++        { key: "organ", options: ["По возрасту"] },
++        { key: "bloodGroup", options: ["0 (I)", "A (II)"] },
++        { key: "rhesusFactor", options: ["Rh(+)", "Rh(-)"] },
++      ],
++    }),
++    getDoctorExam: () => ({ id: "exam-1", fields }),
++    getClientPool: () => [{ id: 7, fullName: "Иванов Иван Иванович", birthDate: "28.01.1990" }],
++    getChairmanFormInfo: () => ({ type: "prof", label: "Председатель: профосмотр 29Н", templateName: "ПРОФОСМОТР 29Н" }),
++  };
++  const context = vm.createContext({
++    window,
++    document: { addEventListener() {}, querySelector: () => null, querySelectorAll: () => [] },
++    setTimeout: () => 0,
++  });
++  vm.runInContext(modalSource, context);
++  return window.renderDoctorExamModal();
++}
++
++const fieldTag = (html, name) =>
++  html.match(new RegExp(`<(?:input|textarea|select)[^>]*name="${name}"[^>]*>`))?.[0] || "";
++const PROF_LAB_ROWS = JSON.parse(modalSource.match(/const PROF_LAB_ROWS = (\[[\s\S]*?\]);/)[1]);
++
++test("карточка профосмотра: 23 строки исследований с датой и результатом", () => {
++  const html = renderProfCard();
++  assert.equal(PROF_LAB_ROWS.length, 23);
++  for (const { key, hint } of PROF_LAB_ROWS) {
++    assert.ok(fieldTag(html, `${key}Date`), `нет даты ${key}`);
++    const result = fieldTag(html, `${key}Result`);
++    assert.ok(result, `нет результата ${key}`);
++    // Несохранённая строка показывает заготовку бланка.
++    assert.match(result, new RegExp(`value="${hint.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}"`));
++  }
++  assert.match(html, /<tbody>[\s\S]*ОАМ[\s\S]*Прочие[\s\S]*<\/tbody>/);
++});
++
++test("сохранённые значения, в том числе пустые, не заменяются заготовкой", () => {
++  const html = renderProfCard({ labOamResult: "УВ - 1015", labRwResult: "", labOamDate: "01.12.2026" });
++  assert.match(fieldTag(html, "labOamResult"), /value="УВ - 1015"/);
++  assert.match(fieldTag(html, "labRwResult"), /value=""/);
++  assert.match(fieldTag(html, "labOamDate"), /value="01\.12\.2026"/);
++});
++
++test("цех/участок, группа здоровья и показатели есть, логотипа и комиссии нет", () => {
++  const html = renderProfCard({ workshop: "Цех 3", healthGroup: "II группа" });
++  assert.match(fieldTag(html, "workshop"), /value="Цех 3"/);
++  assert.match(html, /<option value="II группа" selected>/);
++  for (const key of ["profIndicatorsYear", "profHeight", "profWeight", "profPulse", "profBloodPressure", "profOtherIndicators"]) {
++    assert.ok(fieldTag(html, key), `нет показателя ${key}`);
++  }
++  for (const key of ["logotypeNumber", "commissionNumber", "categoryA", "indicationManual", "restrictionAM"]) {
++    assert.equal(fieldTag(html, key), "", `${key} не нужен профосмотру`);
++  }
++  for (const key of ["medicalRequirements", "ekg", "ekgConclusion", "fluorography", "mkb10", "diagnosis", "examDate"]) {
++    assert.ok(fieldTag(html, key), `пропало поле ${key}`);
++  }
++  // Кнопку «Печать» app.js добавляет в .chairman-actions формы председателя.
++  assert.match(html, /class="chairman-form chairman-form--prof[^"]*"[\s\S]*data-doctor-role-id="chairman"/);
++  assert.match(html, /class="chairman-actions/);
++});
++
++test("окно печати профосмотра без бланка ЛМК", () => {
++  const start = appSource.indexOf("const openChairmanPrintMenu = () =>");
++  const menu = appSource.slice(start, appSource.indexOf("const selectCertificateType", start));
++  const profStart = menu.indexOf("chairman-print-results--prof");
++  const profMarkup = menu.slice(profStart, menu.indexOf("chairman-print-results--lmk", profStart));
++  assert.ok(profStart > 0, "нет отдельного окна профосмотра");
++  assert.match(menu, /const profOnlyMenu = !certificateTemplateMenu && getChairmanFormConfigForVisit\(visit\)\.type === "prof";/);
++  for (const kind of ["prof_conclusion", "prof_ambulatory_extract", "prof_ambulatory"]) {
++    assert.ok(profMarkup.includes(`data-chairman-print-menu-kind="${kind}"`), `нет ${kind}`);
++  }
++  for (const lmkPart of ["lmk_title", "lmk_certificate", "chairmanPrintBlankNumber", "Типографский бланк ЛМК"]) {
++    assert.ok(!profMarkup.includes(lmkPart), `в окне профосмотра остался ${lmkPart}`);
++  }
++});
++
++test("новые файлы карточки доходят до браузера", () => {
++  // Токены не старше этого изменения: следующие правки поднимают их дальше.
++  for (const file of ["app.js", "doctor-exam-modal.js", "styles.css"]) {
++    const token = indexSource.match(new RegExp(`${file.replace(".", "\\.")}\\?v=(\\d{8})`))?.[1] || "";
++    assert.ok(token >= "20261207", `${file}: токен ${token}`);
++  }
++});
+-- 
+2.43.0
+
