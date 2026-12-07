@@ -7,3 +7,9 @@
 `git am /путь/к/0001-blank-pack-names.patch`.
 
 Скриншоты проверки лежат в `screenshots/`.
+
+# Слово «район» в адресе договора (пункт 10)
+
+Изменение для `Zent7/vova-medcenter`, сделанное поверх `main` fe03d98.
+Применить: в чистой копии `vova-medcenter` на fe03d98 выполнить
+`git am /путь/к/0002-district-word.patch`.
