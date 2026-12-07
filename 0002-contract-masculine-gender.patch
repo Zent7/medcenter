@@ -1,0 +1,149 @@
+From fe03d980e5e89dab70630134cf5b11363af11c09 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Mon, 7 Dec 2026 19:19:15 +0000
+Subject: [PATCH] =?UTF-8?q?=D0=94=D0=BE=D0=B3=D0=BE=D0=B2=D0=BE=D1=80:=20?=
+ =?UTF-8?q?=D1=81=D0=BE=D0=B3=D0=BB=D0=B0=D1=81=D0=B8=D1=8F=20=D0=B2=20?=
+ =?UTF-8?q?=D0=BC=D1=83=D0=B6=D1=81=D0=BA=D0=BE=D0=BC=20=D1=80=D0=BE=D0=B4?=
+ =?UTF-8?q?=D0=B5=20=D0=B4=D0=BB=D1=8F=20=D0=BA=D0=BB=D0=B8=D0=B5=D0=BD?=
+ =?UTF-8?q?=D1=82=D0=B0-=D0=BC=D1=83=D0=B6=D1=87=D0=B8=D0=BD=D1=8B?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+В согласиях договора было жёстко написано «Я, гражданка …, настоящим
+уведомлена», «уведомлен(а)», «Зарегистрирован(а)», «ознакомлен(а)».
+Теперь при печати договора эти слова согласуются с полом клиента:
+муж — «гражданин», «уведомлен», «Зарегистрирован»; жен — «гражданка»,
+«уведомлена», «Зарегистрирована»; без пола — «гражданин(ка)»,
+«уведомлен(а)». Слово ищется и тогда, когда Word разрезал его на куски
+текста, поэтому правка работает и на копиях шаблона центров.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01M4xgPd6Qs8Wgjyr66uJcpY
+---
+ backend/app/services/document_generator.py   | 64 ++++++++++++++++++++
+ backend/tests/test_contract_service_group.py | 26 ++++++++
+ 2 files changed, 90 insertions(+)
+
+diff --git a/backend/app/services/document_generator.py b/backend/app/services/document_generator.py
+index 3cb2dbe..82732a1 100644
+--- a/backend/app/services/document_generator.py
++++ b/backend/app/services/document_generator.py
+@@ -361,6 +361,69 @@ def _fill_contract_client_named_form(xml_text: str, context: dict[str, str]) ->
+     return CONTRACT_CLIENT_NAMED_PATTERN.sub(named_form, xml_text)
+ 
+ 
++# В согласиях договора («Я, гражданка …, настоящим уведомлена», «уведомлен(а)»)
++# слова написаны в женском роде или с «(а)»: согласуем их с полом клиента.
++# Без пола — обе формы, как у «именуем(ый/ая)». Word режет слова на куски
++# текста («З» + «арегистрирован» + «(» + «а» + «)»), поэтому между буквами
++# допускаем теги разметки.
++# (основа слова, его формы в шаблоне, окончание для муж / жен / без пола)
++CONTRACT_SEX_AGREEMENT_WORDS = (
++    ("граждан", ("ка", "ин(ка)"), {"муж": "ин", "жен": "ка", "": "ин(ка)"}),
++    ("уведомлен", ("а", "(а)"), {"муж": "", "жен": "а", "": "(а)"}),
++    ("ознакомлен", ("а", "(а)"), {"муж": "", "жен": "а", "": "(а)"}),
++    ("зарегистрирован", ("а", "(а)"), {"муж": "", "жен": "а", "": "(а)"}),
++)
++_XML_TAGS_PATTERN = r"(?:<[^>]+>)*"
++_XML_TAG_OR_CHAR = re.compile(r"<[^>]+>|.", re.S)
++
++
++def _tag_tolerant_pattern(text: str) -> str:
++    return _XML_TAGS_PATTERN.join(re.escape(char) for char in text)
++
++
++def _contract_sex_word_pattern(stem: str, template_endings: tuple[str, ...]) -> re.Pattern[str]:
++    first, rest = stem[0], stem[1:]
++    stem_pattern = f"[{first.upper()}{first}]" + _XML_TAGS_PATTERN + _tag_tolerant_pattern(rest)
++    endings_pattern = "|".join(
++        _tag_tolerant_pattern(ending) for ending in sorted(template_endings, key=len, reverse=True)
++    )
++    return re.compile(
++        r"(?<![А-Яа-яЁё])" + stem_pattern + _XML_TAGS_PATTERN + f"(?:{endings_pattern})" + r"(?![А-Яа-яЁё(])"
++    )
++
++
++def _replace_word_ending(matched_xml: str, stem_length: int, ending: str) -> str:
++    """Оставляет основу и все теги, а буквы окончания заменяет на ending."""
++
++    parts: list[str] = []
++    letters = 0
++    for piece in _XML_TAG_OR_CHAR.findall(matched_xml):
++        if piece.startswith("<") and len(piece) > 1:
++            parts.append(piece)
++            continue
++        letters += 1
++        if letters <= stem_length:
++            parts.append(piece)
++            if letters == stem_length:
++                parts.append(ending)
++    return "".join(parts)
++
++
++def _fill_contract_client_sex_forms(xml_text: str, context: dict[str, str]) -> str:
++    sex = str(context.get("Sex") or "").strip().casefold()
++    sex = sex if sex in {"муж", "жен"} else ""
++    for stem, template_endings, endings in CONTRACT_SEX_AGREEMENT_WORDS:
++        pattern = _contract_sex_word_pattern(stem, template_endings)
++        ending = endings[sex]
++        xml_text = pattern.sub(
++            lambda match, stem_length=len(stem), ending=ending: _replace_word_ending(
++                match.group(0), stem_length, ending
++            ),
++            xml_text,
++        )
++    return xml_text
++
++
+ def _prof_29n_static_doctor_replacements(context: dict[str, str]) -> list[str]:
+     return [
+         _first_non_empty(context.get("Prof29ChairmanDoctor"), context.get("Doctor")),
+@@ -815,6 +878,7 @@ def _generate_docx(
+                     if cleanup_xml:
+                         xml_text = _cleanup_contract_xml(xml_text)
+                         xml_text = _fill_contract_client_named_form(xml_text, context)
++                        xml_text = _fill_contract_client_sex_forms(xml_text, context)
+                     needs_tree_pass = (
+                         "[" in xml_text
+                         or _has_context_bookmarks(xml_text, context)
+diff --git a/backend/tests/test_contract_service_group.py b/backend/tests/test_contract_service_group.py
+index f86ce3d..0aab003 100644
+--- a/backend/tests/test_contract_service_group.py
++++ b/backend/tests/test_contract_service_group.py
+@@ -170,6 +170,32 @@ class ContractServiceGroupTests(unittest.TestCase):
+                 self.assertIn(f"{named_form} в дальнейшем «Потребитель»", text)
+                 self.assertNotIn("именуем в дальнейшем «Потребитель»", text)
+ 
++    def test_consent_words_agree_with_client_sex(self):
++        encounter = self._encounter("Профосмотр")
++        self.db.commit()
++
++        expected = {
++            "M": ("Я, гражданин ", "настоящим уведомлен, что", "Подтверждаю, что уведомлен до", "Зарегистрирован по адресу"),
++            "F": ("Я, гражданка ", "настоящим уведомлена, что", "Подтверждаю, что уведомлена до", "Зарегистрирована по адресу"),
++            None: ("Я, гражданин(ка) ", "настоящим уведомлен(а), что", "Подтверждаю, что уведомлен(а) до", "Зарегистрирован(а) по адресу"),
++        }
++        for sex, phrases in expected.items():
++            with self.subTest(sex=sex):
++                self.client.sex = sex
++                self.db.commit()
++
++                text = self._document_text(self._generate(encounter))
++
++                for phrase in phrases:
++                    self.assertIn(phrase, text)
++                if sex == "M":
++                    self.assertNotIn("гражданка", text)
++                    self.assertNotIn("уведомлена", text)
++                    self.assertNotIn("(а)", text)
++                # Слова, которые относятся не к клиенту, не трогаем.
++                self.assertIn("Потребитель ознакомлен с перечнем услуг", text)
++                self.assertIn("с уведомлением о вручении", text)
++
+ 
+ if __name__ == "__main__":
+     unittest.main()
+-- 
+2.43.0
+
