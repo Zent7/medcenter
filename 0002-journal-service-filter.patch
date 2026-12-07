@@ -1,0 +1,455 @@
+From fb46ad3660aa99dca8d505cd7fcbdab93f445e4a Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Mon, 7 Dec 2026 19:43:05 +0000
+Subject: [PATCH] =?UTF-8?q?=D0=96=D1=83=D1=80=D0=BD=D0=B0=D0=BB:=20=D1=84?=
+ =?UTF-8?q?=D0=B8=D0=BB=D1=8C=D1=82=D1=80=20=D0=BF=D0=BE=20=D1=83=D1=81?=
+ =?UTF-8?q?=D0=BB=D1=83=D0=B3=D0=B5=20=D0=B2=20=D1=81=D1=82=D0=BE=D0=BB?=
+ =?UTF-8?q?=D0=B1=D1=86=D0=B5=20=C2=AB=D0=9A=D0=B0=D1=82=D0=B5=D0=B3=D0=BE?=
+ =?UTF-8?q?=D1=80=D0=B8=D0=B8=20=D0=B8=20=D1=83=D1=81=D0=BB=D0=BE=D0=B2?=
+ =?UTF-8?q?=D0=B8=D1=8F=20=D0=B4=D0=BE=D0=BF=D1=83=D1=81=D0=BA=D0=B0=C2=BB?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+В заголовке столбца «Категории и условия допуска» на Главной появился
+список услуг. Выбрали, например, «ЛМК» — в журнале остаются только
+обращения, в которых есть эта услуга; «Все услуги» возвращает полный
+список.
+
+- GET /dashboard/encounter-rows принимает service_ids: остаются
+  обращения хотя бы с одной из этих услуг, клиенты без такого обращения
+  не показываются. Отбор делает сервер, поэтому он работает по всей
+  базе, а не по 100 загруженным строкам, и сочетается с поиском,
+  периодом и медцентрами. Схема БД не меняется.
+- В списке все услуги каталога по алфавиту, отключённые подписаны.
+  Выбранный фильтр подсвечен и запоминается; «Сброс» и «Главная» его
+  снимают.
+- Токены кэша styles.css и app.js подняты; тест автообновления больше
+  не держит конкретный токен app.js.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01M4xgPfA7BNSKF5BPusYsVM
+---
+ backend/app/api/v1/routes/dashboard.py        |  12 ++
+ .../tests/test_dashboard_encounter_rows.py    |  29 +++++
+ frontend/public/demo/app.js                   |  71 ++++++++++-
+ frontend/public/demo/index.html               |   4 +-
+ frontend/public/demo/styles.css               |  29 +++++
+ .../tests/dashboard-auto-refresh.test.mjs     |   2 +-
+ .../tests/journal-service-filter.test.mjs     | 117 ++++++++++++++++++
+ 7 files changed, 260 insertions(+), 4 deletions(-)
+ create mode 100644 frontend/tests/journal-service-filter.test.mjs
+
+diff --git a/backend/app/api/v1/routes/dashboard.py b/backend/app/api/v1/routes/dashboard.py
+index fb716e7..22832df 100644
+--- a/backend/app/api/v1/routes/dashboard.py
++++ b/backend/app/api/v1/routes/dashboard.py
+@@ -67,6 +67,7 @@ def get_dashboard_encounter_rows(
+     encounter_date_from: Annotated[date | None, Query()] = None,
+     encounter_date_to: Annotated[date | None, Query()] = None,
+     center_ids: Annotated[list[int] | None, Query()] = None,
++    service_ids: Annotated[list[int] | None, Query()] = None,
+     limit: Annotated[int, Query(ge=1, le=500)] = 100,
+     offset: Annotated[int, Query(ge=0)] = 0,
+     db: Session = Depends(get_db),
+@@ -81,6 +82,10 @@ def get_dashboard_encounter_rows(
+     ``center_ids`` limits the journal to the client bases of those centers: only
+     their clients, and of those clients only the encounters made in those
+     centers. A client whose encounters are all elsewhere stays as an empty row.
++
++    ``service_ids`` keeps only the encounters that include at least one of
++    those services (for example only the ЛМК encounters); clients without
++    such an encounter are not listed at all.
+     """
+ 
+     active_encounter_join = and_(
+@@ -109,6 +114,13 @@ def get_dashboard_encounter_rows(
+     if range_to is not None:
+         query = query.where(Encounter.encounter_date <= range_to)
+ 
++    if service_ids:
++        query = query.where(
++            Encounter.id.in_(
++                select(EncounterService.encounter_id).where(EncounterService.service_id.in_(service_ids))
++            )
++        )
++
+     query = query.order_by(
+         case((Encounter.id.is_(None), 1), else_=0).asc(),
+         Encounter.created_at.desc(),
+diff --git a/backend/tests/test_dashboard_encounter_rows.py b/backend/tests/test_dashboard_encounter_rows.py
+index b418dfc..83f70a5 100644
+--- a/backend/tests/test_dashboard_encounter_rows.py
++++ b/backend/tests/test_dashboard_encounter_rows.py
+@@ -168,6 +168,35 @@ class DashboardEncounterRowsTests(unittest.TestCase):
+         self.assertEqual(len(rows), 1)
+         self.assertEqual(rows[0].encounter_id, 10)
+ 
++    def test_service_filter_keeps_only_encounters_with_that_service(self):
++        rows = self._rows(service_ids=[3])
++
++        # Только обращение с услугой C; клиент без обращений и обращение
++        # с другими услугами в список не попадают.
++        self.assertEqual([row.encounter_id for row in rows], [11])
++        self.assertEqual(rows[0].services, ["Service C"])
++
++    def test_service_filter_lists_every_service_of_a_matching_encounter(self):
++        rows = self._rows(service_ids=[1])
++
++        # Удалённое обращение 12 с той же услугой не показывается.
++        self.assertEqual([row.encounter_id for row in rows], [10])
++        self.assertEqual(rows[0].services, ["Service A", "Service B"])
++
++    def test_service_filter_accepts_several_services_and_combines_with_dates(self):
++        rows = self._rows(service_ids=[1, 3])
++        self.assertEqual([row.encounter_id for row in rows], [11, 10])
++
++        dated_rows = self._rows(
++            service_ids=[1, 3],
++            encounter_date_from=date(2026, 7, 1),
++            encounter_date_to=date(2026, 7, 1),
++        )
++        self.assertEqual([row.encounter_id for row in dated_rows], [10])
++
++    def test_service_filter_with_unknown_service_returns_nothing(self):
++        self.assertEqual(self._rows(service_ids=[999]), [])
++
+ 
+ if __name__ == "__main__":
+     unittest.main()
+diff --git a/frontend/public/demo/app.js b/frontend/public/demo/app.js
+index f9daf9f..2437347 100644
+--- a/frontend/public/demo/app.js
++++ b/frontend/public/demo/app.js
+@@ -47,6 +47,8 @@ const appState = {
+   clientEncounterDateFrom: "",
+   clientEncounterDateTo: "",
+   clientPeriodFilterApplied: false,
++  // Фильтр журнала по услуге: id услуги из каталога или "" — все услуги.
++  clientServiceFilter: "",
+   serviceGroupFilter: "all",
+   visitServiceGroupFilter: "all",
+   visitServiceSearch: "",
+@@ -1364,6 +1366,9 @@ function applyPersistedDemoState() {
+     appState.clientEncounterDateFrom = "";
+     appState.clientEncounterDateTo = "";
+   }
++  appState.clientServiceFilter = /^\d+$/.test(String(savedAppState.clientServiceFilter || ""))
++    ? String(savedAppState.clientServiceFilter)
++    : "";
+   if (Number.isFinite(savedAppState.dashboardPage) && savedAppState.dashboardPage > 0) {
+     appState.dashboardPage = savedAppState.dashboardPage;
+   }
+@@ -1457,6 +1462,7 @@ function persistDemoState() {
+         clientEncounterDateFrom: appState.clientEncounterDateFrom,
+         clientEncounterDateTo: appState.clientEncounterDateTo,
+         clientPeriodFilterApplied: appState.clientPeriodFilterApplied,
++        clientServiceFilter: appState.clientServiceFilter,
+         dashboardPage: appState.dashboardPage,
+         serviceGroupFilter: appState.serviceGroupFilter,
+         visitServiceGroupFilter: appState.visitServiceGroupFilter,
+@@ -6468,11 +6474,57 @@ function getDashboardEncounterDateRange() {
+   };
+ }
+ 
++function getDashboardServiceFilterId() {
++  const value = String(appState.clientServiceFilter || "").trim();
++  return /^\d+$/.test(value) ? value : "";
++}
++
++// Список услуг для фильтра журнала: все услуги каталога по алфавиту, включая
++// отключённые — у старых обращений они остаются. Выбранная услуга, которой ещё
++// нет в загруженном каталоге, держится в списке, чтобы выбор не пропадал.
++function renderDashboardServiceFilterOptions() {
++  const selectedId = getDashboardServiceFilterId();
++  const seen = new Set();
++  const services = (Array.isArray(data.serverServices) ? data.serverServices : [])
++    .map((service) => ({ id: getServiceToken(service), name: String(service?.name || "").trim(), isActive: service?.isActive !== false }))
++    .filter((service) => /^\d+$/.test(service.id) && service.name && !seen.has(service.id) && seen.add(service.id))
++    .sort((left, right) => left.name.localeCompare(right.name, "ru"));
++  const options = [`<option value="">Все услуги</option>`];
++  if (selectedId && !seen.has(selectedId)) {
++    options.push(`<option value="${escapeHtml(selectedId)}" selected>Услуга №${escapeHtml(selectedId)}</option>`);
++  }
++  services.forEach((service) => {
++    const label = service.isActive ? service.name : `${service.name} (отключена)`;
++    options.push(
++      `<option value="${escapeHtml(service.id)}"${service.id === selectedId ? " selected" : ""}>${escapeHtml(label)}</option>`,
++    );
++  });
++  return options.join("");
++}
++
++// Фильтр по услуге стоит в заголовке столбца «Категории и условия допуска»:
++// там видно, какая услуга у человека (ЛМК, справка водителя и т. д.).
++function renderDashboardServiceFilter() {
++  const active = Boolean(getDashboardServiceFilterId());
++  return `
++    <select
++      id="clientServiceFilterSelect"
++      class="journal-service-filter${active ? " journal-service-filter--active" : ""}"
++      aria-label="Фильтр по услуге"
++      title="Показать только обращения с этой услугой, например только ЛМК"
++    >
++      ${renderDashboardServiceFilterOptions()}
++    </select>
++  `;
++}
++
+ function buildDashboardEncounterRowsUrl(search, { encounterDateFrom = "", encounterDateTo = "" } = {}) {
+   const params = new URLSearchParams({ limit: String(DASHBOARD_CLIENT_LOAD_LIMIT) });
+   if (search) params.set("search", search);
+   if (encounterDateFrom) params.set("encounter_date_from", encounterDateFrom);
+   if (encounterDateTo) params.set("encounter_date_to", encounterDateTo);
++  const serviceFilterId = getDashboardServiceFilterId();
++  if (serviceFilterId) params.append("service_ids", serviceFilterId);
+   getClientBaseCenterIds().forEach((centerId) => params.append("center_ids", String(centerId)));
+   return `${API_BASE_URL}/dashboard/encounter-rows?${params.toString()}`;
+ }
+@@ -6648,6 +6700,7 @@ function resetDashboardClientSelection() {
+   appState.clientEncounterDateFrom = "";
+   appState.clientEncounterDateTo = "";
+   appState.clientPeriodFilterApplied = false;
++  appState.clientServiceFilter = "";
+   appState.dashboardPage = 1;
+   appState.selectedClientId = null;
+   appState.selectedEncounterId = null;
+@@ -7324,8 +7377,9 @@ function renderSketchHome() {
+       ${excelColumns
+         .map(
+           (column, index) => `
+-            <span class="sketch-head-cell sketch-head-cell--resizable">
++            <span class="sketch-head-cell sketch-head-cell--resizable${columnKeys[index] === "category" ? " sketch-head-cell--service-filter" : ""}">
+               <span>${column}</span>
++              ${columnKeys[index] === "category" ? renderDashboardServiceFilter() : ""}
+               <button class="col-resize-handle" data-resize-col="${columnKeys[index]}" aria-label="Изменить ширину столбца ${column}"></button>
+             </span>
+           `,
+@@ -14039,6 +14093,20 @@ function bindContentEvents() {
+     });
+   }
+ 
++  const clientServiceFilterSelect = document.getElementById("clientServiceFilterSelect");
++  if (clientServiceFilterSelect) {
++    clientServiceFilterSelect.addEventListener("change", (event) => {
++      const value = String(event.target.value || "");
++      appState.clientServiceFilter = /^\d+$/.test(value) ? value : "";
++      appState.dashboardPage = 1;
++      appState.selectedClientId = null;
++      appState.selectedEncounterId = null;
++      appState.activeVisitId = null;
++      persistDemoState();
++      scheduleClientSearch(appState.clientSearch || "");
++    });
++  }
++
+   const clearClientPeriodFilterButton = document.getElementById("clearClientPeriodFilterButton");
+   if (clearClientPeriodFilterButton) {
+     clearClientPeriodFilterButton.addEventListener("click", () => {
+@@ -14046,6 +14114,7 @@ function bindContentEvents() {
+       appState.clientEncounterDateFrom = "";
+       appState.clientEncounterDateTo = "";
+       appState.clientPeriodFilterApplied = false;
++      appState.clientServiceFilter = "";
+       appState.dashboardPage = 1;
+       appState.selectedClientId = null;
+       appState.selectedEncounterId = null;
+diff --git a/frontend/public/demo/index.html b/frontend/public/demo/index.html
+index 20c7745..0e5a335 100644
+--- a/frontend/public/demo/index.html
++++ b/frontend/public/demo/index.html
+@@ -4,7 +4,7 @@
+     <meta charset="UTF-8" />
+     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+     <title>MedCenters Demo</title>
+-    <link rel="stylesheet" href="./styles.css?v=20261207-journal-amount-v1" />
++    <link rel="stylesheet" href="./styles.css?v=20261207-journal-service-filter-v1" />
+   </head>
+   <body>
+     <div class="app-shell">
+@@ -100,7 +100,7 @@
+     <script src="./work-status.js?v=20261108-marks-work-status-v1"></script>
+     <script src="./audit-journal.js?v=20261205-set-shift-cycle-day-v1"></script>
+     <script src="./print-agents.js?v=20261205-print-on-this-pc-v1"></script>
+-    <script src="./app.js?v=20261207-dashboard-auto-refresh-v1"></script>
++    <script src="./app.js?v=20261207-journal-service-filter-v1"></script>
+     <script src="./blanks-page.js?v=20261205-driver-duplicate-v1"></script>
+     <script src="./services-page.js?v=20261030-semd-services-group-v1"></script>
+     <script src="./client-modal.js?v=20261207-district-word-v1"></script>
+diff --git a/frontend/public/demo/styles.css b/frontend/public/demo/styles.css
+index 3b4b01d..5de1c5f 100644
+--- a/frontend/public/demo/styles.css
++++ b/frontend/public/demo/styles.css
+@@ -2741,6 +2741,35 @@ body[data-page="blanks"] .blanks-page__actions {
+   padding-right: 12px !important;
+ }
+ 
++.sketch-table__grid--head > .sketch-head-cell--service-filter {
++  flex-direction: column;
++  gap: 4px;
++}
++
++.journal-service-filter {
++  width: 100%;
++  min-width: 0;
++  min-height: 24px;
++  border: 1px solid var(--line);
++  border-radius: 7px;
++  background: #ffffff;
++  color: var(--text);
++  padding: 2px 4px;
++  font: inherit;
++  font-size: 11px;
++  font-weight: 600;
++  text-transform: none;
++  cursor: pointer;
++}
++
++.journal-service-filter--active {
++  border-color: var(--accent);
++  background: var(--accent-soft);
++  box-shadow: 0 0 0 1px var(--accent);
++  color: var(--accent-deep);
++  font-weight: 700;
++}
++
+ .encounter-date-filter-button {
+   position: relative;
+   z-index: 1;
+diff --git a/frontend/tests/dashboard-auto-refresh.test.mjs b/frontend/tests/dashboard-auto-refresh.test.mjs
+index 65be9d5..98530d8 100644
+--- a/frontend/tests/dashboard-auto-refresh.test.mjs
++++ b/frontend/tests/dashboard-auto-refresh.test.mjs
+@@ -149,5 +149,5 @@ test("обновление запускается по таймеру, а на 
+   assert.match(appSource, /id="refreshDashboardButton"[^>]*>Обновить</);
+   assert.match(appSource, /getElementById\("refreshDashboardButton"\)\?\.addEventListener\("click", \(\) => \{\s*void loadClientsFromBackend\(appState\.clientSearch\);/);
+   assert.match(extractFunction("loadClientsFromBackend"), /dashboardRowsSnapshot = \{ url, text: responseText \}/);
+-  assert.match(indexSource, /app\.js\?v=20261207-dashboard-auto-refresh-v1/);
++  assert.match(indexSource, /app\.js\?v=\d{8}-[\w-]+/);
+ });
+diff --git a/frontend/tests/journal-service-filter.test.mjs b/frontend/tests/journal-service-filter.test.mjs
+new file mode 100644
+index 0000000..f38be39
+--- /dev/null
++++ b/frontend/tests/journal-service-filter.test.mjs
+@@ -0,0 +1,117 @@
++import assert from "node:assert/strict";
++import { readFileSync } from "node:fs";
++import { dirname, resolve } from "node:path";
++import test from "node:test";
++import { fileURLToPath } from "node:url";
++import vm from "node:vm";
++
++// Пункт 13: в журнале на Главной можно выбрать услугу (например ЛМК) и
++// увидеть только людей, у которых обращение с этой услугой. Отбор делает
++// сервер (параметр service_ids), поэтому он работает по всей базе, а не
++// только по загруженным 100 строкам.
++
++const testDir = dirname(fileURLToPath(import.meta.url));
++const appSource = readFileSync(resolve(testDir, "../public/demo/app.js"), "utf8");
++const indexSource = readFileSync(resolve(testDir, "../public/demo/index.html"), "utf8");
++
++const OPENERS = { "(": ")", "[": "]", "{": "}" };
++const CLOSERS = new Set([")", "]", "}"]);
++
++function extractFunction(name) {
++  const marker = `function ${name}(`;
++  const start = appSource.indexOf(marker);
++  assert.ok(start >= 0, `Не найдено объявление ${name}`);
++  let depth = 0;
++  let seenBody = false;
++  for (let index = appSource.indexOf("{", appSource.indexOf(")", start + marker.length)); index < appSource.length; index += 1) {
++    const char = appSource[index];
++    if (OPENERS[char]) {
++      depth += 1;
++      seenBody = true;
++    } else if (CLOSERS.has(char)) {
++      depth -= 1;
++      if (seenBody && depth === 0 && char === "}") return appSource.slice(start, index + 1);
++    }
++  }
++  assert.fail(`Не удалось вырезать объявление ${name}`);
++}
++
++function createContext({ clientServiceFilter = "", serverServices = [] } = {}) {
++  const context = vm.createContext({
++    URLSearchParams,
++    String,
++    Array,
++    Set,
++    API_BASE_URL: "/api/v1",
++    DASHBOARD_CLIENT_LOAD_LIMIT: 100,
++    appState: { clientServiceFilter },
++    data: { serverServices },
++    getClientBaseCenterIds: () => [1],
++    getServiceToken: (service) => String(service?.backendId || service?.id || ""),
++    escapeHtml: (value) => String(value ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/"/g, "&quot;"),
++  });
++  vm.runInContext(
++    [
++      extractFunction("getDashboardServiceFilterId"),
++      extractFunction("renderDashboardServiceFilterOptions"),
++      extractFunction("buildDashboardEncounterRowsUrl"),
++    ].join("\n"),
++    context,
++  );
++  return context;
++}
++
++test("без выбранной услуги журнал запрашивается без service_ids", () => {
++  const context = createContext();
++  const url = context.buildDashboardEncounterRowsUrl("", {});
++  assert.doesNotMatch(url, /service_ids/);
++});
++
++test("выбранная услуга уходит на сервер параметром service_ids", () => {
++  const context = createContext({ clientServiceFilter: "42" });
++  const url = new URL(context.buildDashboardEncounterRowsUrl("Иванов", { encounterDateFrom: "2026-12-01" }), "http://x");
++  assert.deepEqual(url.searchParams.getAll("service_ids"), ["42"]);
++  assert.equal(url.searchParams.get("search"), "Иванов");
++  assert.equal(url.searchParams.get("encounter_date_from"), "2026-12-01");
++});
++
++test("мусор вместо id услуги на сервер не отправляется", () => {
++  const context = createContext({ clientServiceFilter: "ЛМК" });
++  assert.doesNotMatch(context.buildDashboardEncounterRowsUrl("", {}), /service_ids/);
++});
++
++test("в списке все услуги по алфавиту, выбранная отмечена, отключённые подписаны", () => {
++  const context = createContext({
++    clientServiceFilter: "7",
++    serverServices: [
++      { backendId: 9, name: "Справка 086", isActive: true },
++      { backendId: 7, name: "ЛМК", isActive: true },
++      { backendId: 3, name: "Водительская справка", isActive: false },
++    ],
++  });
++  const html = context.renderDashboardServiceFilterOptions();
++  const labels = [...html.matchAll(/<option value="(\d*)"[^>]*>([^<]*)<\/option>/g)].map((match) => [match[1], match[2]]);
++  assert.deepEqual(labels, [
++    ["", "Все услуги"],
++    ["3", "Водительская справка (отключена)"],
++    ["7", "ЛМК"],
++    ["9", "Справка 086"],
++  ]);
++  assert.match(html, /<option value="7" selected>ЛМК<\/option>/);
++});
++
++test("выбор сохраняется, даже если каталог услуг ещё не загрузился", () => {
++  const context = createContext({ clientServiceFilter: "7" });
++  assert.match(context.renderDashboardServiceFilterOptions(), /<option value="7" selected>/);
++});
++
++test("список услуг стоит в заголовке столбца категорий, «Сброс» и «Главная» снимают фильтр, выбор запоминается", () => {
++  assert.match(extractFunction("renderDashboardServiceFilter"), /id="clientServiceFilterSelect"/);
++  assert.match(appSource, /columnKeys\[index\] === "category" \? renderDashboardServiceFilter\(\) : ""/);
++  assert.match(appSource, /getElementById\("clientServiceFilterSelect"\)/);
++  assert.match(extractFunction("resetDashboardClientSelection"), /appState\.clientServiceFilter = "";/);
++  const clearHandler = appSource.slice(appSource.indexOf('getElementById("clearClientPeriodFilterButton")'));
++  assert.match(clearHandler.slice(0, 800), /appState\.clientServiceFilter = "";/);
++  assert.match(appSource, /clientServiceFilter: appState\.clientServiceFilter,/);
++  assert.match(indexSource, /app\.js\?v=20261207-journal-service-filter-v1/);
++});
+-- 
+2.43.0
+
