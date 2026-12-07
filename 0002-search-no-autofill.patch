@@ -1,0 +1,164 @@
+From 4f74ae69a5ad1ddfddd47e665d3c64de93ac703c Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Mon, 7 Dec 2026 19:08:01 +0000
+Subject: [PATCH] =?UTF-8?q?=D0=9F=D0=BE=D0=B8=D1=81=D0=BA:=20=D0=B1=D0=B5?=
+ =?UTF-8?q?=D0=B7=20=D0=B2=D1=8B=D0=BF=D0=B0=D0=B4=D0=B0=D1=8E=D1=89=D0=B5?=
+ =?UTF-8?q?=D0=B3=D0=BE=20=D0=BE=D0=BA=D0=BD=D0=B0=20=D0=B0=D0=B2=D1=82?=
+ =?UTF-8?q?=D0=BE=D0=B7=D0=B0=D0=BF=D0=BE=D0=BB=D0=BD=D0=B5=D0=BD=D0=B8?=
+ =?UTF-8?q?=D1=8F=20=D0=B1=D1=80=D0=B0=D1=83=D0=B7=D0=B5=D1=80=D0=B0?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+В строке поиска клиентов браузер (Яндекс Браузер) показывал своё окно
+с ранее введёнными ФИО и пунктами «Настроить» / «Закрыть». Оно
+перекрывало полэкрана со списком обращений.
+
+- Полям поиска добавлен autocomplete="off": поиск клиентов на главной,
+  поиск услуги в обращении, выбор серии водительского бланка, поиск на
+  странице «Бланки», выбор медицинских требований, поиск фраз в карте.
+- Токены кэша app.js, blanks-page.js, service-cards.js и
+  doctor-exam-modal.js подняты.
+- Тест search-no-autofill проверяет атрибут у каждого поля.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01M4xgPe2vZ4x18rHuWU6PFC
+---
+ frontend/public/demo/app.js                |  6 +++---
+ frontend/public/demo/blanks-page.js        |  2 +-
+ frontend/public/demo/doctor-exam-modal.js  |  2 +-
+ frontend/public/demo/index.html            |  8 ++++----
+ frontend/public/demo/service-cards.js      |  2 +-
+ frontend/tests/search-no-autofill.test.mjs | 23 ++++++++++++++++++++++
+ 6 files changed, 33 insertions(+), 10 deletions(-)
+ create mode 100644 frontend/tests/search-no-autofill.test.mjs
+
+diff --git a/frontend/public/demo/app.js b/frontend/public/demo/app.js
+index d92d758..6675fa4 100644
+--- a/frontend/public/demo/app.js
++++ b/frontend/public/demo/app.js
+@@ -7204,7 +7204,7 @@ function renderSketchHome() {
+             <div class="sketch-toolbar">
+               <label class="field sketch-search">
+                 <span></span>
+-                <input id="clientSearchInput" value="${escapeHtml(appState.clientSearch)}" placeholder="ФИО, номер справки, место работы, агент" autocapitalize="words" />
++                <input id="clientSearchInput" value="${escapeHtml(appState.clientSearch)}" placeholder="ФИО, номер справки, место работы, агент" autocapitalize="words" autocomplete="off" />
+               </label>
+               <div class="sketch-toolbar__actions">
+                 <button class="primary-button" id="addClientButton" type="button" title="Создать новую карточку пациента">Новый клиент</button>
+@@ -8833,7 +8833,7 @@ function renderVisitServicePicker(activeVisit) {
+     <div class="operator-services">
+       <div class="operator-services__top">
+         <strong>Услуги в обращении</strong>
+-        <input id="visitServiceSearchInput" value="${escapeHtml(appState.visitServiceSearch || "")}" placeholder="найти услугу" />
++        <input id="visitServiceSearchInput" value="${escapeHtml(appState.visitServiceSearch || "")}" placeholder="найти услугу" autocomplete="off" />
+       </div>
+ 
+       <div class="operator-service-groups">
+@@ -11472,7 +11472,7 @@ function openDriverPrintSeriesPicker({ value, options, onSelect, onlyListed = fa
+         <button type="button" class="driver-series-picker__close" data-driver-series-close aria-label="Закрыть">×</button>
+       </div>
+       <div class="driver-series-picker__top">
+-        <input class="driver-series-picker__search" data-driver-series-search value="" placeholder="${escapeHtml(displaySeries(selectedValue))}" />
++        <input class="driver-series-picker__search" data-driver-series-search value="" placeholder="${escapeHtml(displaySeries(selectedValue))}" autocomplete="off" />
+         <button type="button" class="driver-series-picker__ok" data-driver-series-ok>OK</button>
+       </div>
+       <div class="driver-series-picker__list" data-driver-series-list></div>
+diff --git a/frontend/public/demo/blanks-page.js b/frontend/public/demo/blanks-page.js
+index 6c97170..ad25072 100644
+--- a/frontend/public/demo/blanks-page.js
++++ b/frontend/public/demo/blanks-page.js
+@@ -1346,7 +1346,7 @@
+           </label>
+           <label class="field blanks-filters__search">
+             <span>Поиск</span>
+-            <input data-blanks-search value="${esc(appState.blanksSearch || "")}" placeholder="Номер, клиент, документ" />
++            <input data-blanks-search value="${esc(appState.blanksSearch || "")}" placeholder="Номер, клиент, документ" autocomplete="off" />
+           </label>
+         </div>
+         ${
+diff --git a/frontend/public/demo/doctor-exam-modal.js b/frontend/public/demo/doctor-exam-modal.js
+index ef30e49..3ece738 100644
+--- a/frontend/public/demo/doctor-exam-modal.js
++++ b/frontend/public/demo/doctor-exam-modal.js
+@@ -188,7 +188,7 @@
+         </div>
+         <label class="medical-requirements-picker__label">Начните поиск с трех символов</label>
+         <div class="medical-requirements-picker__top">
+-          <input class="medical-requirements-picker__search" data-medical-requirements-search value="${escapeHtml(selectedValue)}" />
++          <input class="medical-requirements-picker__search" data-medical-requirements-search value="${escapeHtml(selectedValue)}" autocomplete="off" />
+           <button type="button" class="medical-requirements-picker__small" data-medical-requirements-remove>-</button>
+           <button type="button" class="medical-requirements-picker__small" data-medical-requirements-add>+</button>
+           <button type="button" class="medical-requirements-picker__ok" data-medical-requirements-ok>OK</button>
+diff --git a/frontend/public/demo/index.html b/frontend/public/demo/index.html
+index faa01ff..28501e5 100644
+--- a/frontend/public/demo/index.html
++++ b/frontend/public/demo/index.html
+@@ -86,7 +86,7 @@
+ 
+     <script src="./doctor-presets.js?v=20260611-doctor-presets-utf8"></script>
+     <script src="./doctor-templates.js?v=20261109-chairman-punkty-vrednosti-v1"></script>
+-    <script src="./service-cards.js?v=20261024-ekg-bottom-to-top-v1"></script>
++    <script src="./service-cards.js?v=20261207-search-no-autofill-v1"></script>
+     <script>
+       window.DEMO_API_BASE_URL =
+         window.location.hostname === "demo.med-center.online"
+@@ -100,10 +100,10 @@
+     <script src="./work-status.js?v=20261108-marks-work-status-v1"></script>
+     <script src="./audit-journal.js?v=20261205-set-shift-cycle-day-v1"></script>
+     <script src="./print-agents.js?v=20261205-print-on-this-pc-v1"></script>
+-    <script src="./app.js?v=20261207-journal-amount-v1"></script>
+-    <script src="./blanks-page.js?v=20261205-driver-duplicate-v1"></script>
++    <script src="./app.js?v=20261207-search-no-autofill-v1"></script>
++    <script src="./blanks-page.js?v=20261207-search-no-autofill-v1"></script>
+     <script src="./services-page.js?v=20261030-semd-services-group-v1"></script>
+     <script src="./client-modal.js?v=20261207-microdistrict-v1"></script>
+-    <script src="./doctor-exam-modal.js?v=20261204-driver-chairman-no-restrictions-v1"></script>
++    <script src="./doctor-exam-modal.js?v=20261207-search-no-autofill-v1"></script>
+   </body>
+ </html>
+diff --git a/frontend/public/demo/service-cards.js b/frontend/public/demo/service-cards.js
+index c347853..a44e3ec 100644
+--- a/frontend/public/demo/service-cards.js
++++ b/frontend/public/demo/service-cards.js
+@@ -437,7 +437,7 @@
+           </div>
+           <div class="sport-phrase-hint">${esc(hint)}</div>
+           <div class="sport-phrase-search">
+-            <input type="text" data-phrase-search value="${esc(search)}" placeholder="Поиск" />
++            <input type="text" data-phrase-search value="${esc(search)}" placeholder="Поиск" autocomplete="off" />
+             <button type="button" class="sport-phrase-add" data-phrase-add title="Добавить как новую фразу">+</button>
+           </div>
+           <div class="sport-phrase-list">${list}</div>
+diff --git a/frontend/tests/search-no-autofill.test.mjs b/frontend/tests/search-no-autofill.test.mjs
+new file mode 100644
+index 0000000..47b5c52
+--- /dev/null
++++ b/frontend/tests/search-no-autofill.test.mjs
+@@ -0,0 +1,23 @@
++import assert from "node:assert/strict";
++import { readFileSync } from "node:fs";
++import test from "node:test";
++
++// Поля поиска не должны показывать выпадающее окно автозаполнения браузера:
++// оно перекрывает список клиентов и подставляет старые ФИО.
++const searchFields = [
++  ["app.js", 'id="clientSearchInput"'],
++  ["app.js", 'id="visitServiceSearchInput"'],
++  ["app.js", "data-driver-series-search"],
++  ["blanks-page.js", "data-blanks-search"],
++  ["doctor-exam-modal.js", "data-medical-requirements-search"],
++  ["service-cards.js", "data-phrase-search"],
++];
++
++for (const [file, marker] of searchFields) {
++  test(`${file}: ${marker} отключает автозаполнение браузера`, () => {
++    const source = readFileSync(new URL(`../public/demo/${file}`, import.meta.url), "utf8");
++    const tag = source.match(/<input\b[^>]*?\/>/g)?.find((input) => input.includes(marker));
++    assert.ok(tag, `поле ${marker} не найдено`);
++    assert.match(tag, /autocomplete="off"/);
++  });
++}
+-- 
+2.43.0
+
