@@ -1,0 +1,284 @@
+From aa31155158ad201e7fac39680aba49256df7efd3 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Mon, 7 Dec 2026 19:34:45 +0000
+Subject: [PATCH] =?UTF-8?q?=D0=92=D0=BA=D0=BB=D0=B0=D0=B4=D0=BA=D0=B0=20?=
+ =?UTF-8?q?=C2=AB=D0=94=D0=BE=D0=BA=D1=83=D0=BC=D0=B5=D0=BD=D1=82=20=D0=B3?=
+ =?UTF-8?q?=D0=BE=D1=82=D0=BE=D0=B2=C2=BB=20=D0=B7=D0=B0=D0=BA=D1=80=D1=8B?=
+ =?UTF-8?q?=D0=B2=D0=B0=D0=B5=D1=82=D1=81=D1=8F=20=D1=81=D0=B0=D0=BC=D0=B0?=
+ =?UTF-8?q?=20=D0=BF=D0=BE=D1=81=D0=BB=D0=B5=20=D0=B7=D0=B0=D0=BF=D1=83?=
+ =?UTF-8?q?=D1=81=D0=BA=D0=B0=20Word/Excel?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+После формирования справки браузер открывал вкладку, оттуда запускал
+Word или Excel, а вкладка оставалась: за день их набиралось по сотне.
+
+- Когда документ ушёл в Word/Excel, вкладка закрывается сама через
+  8 секунд, и сотрудник возвращается на рабочую вкладку. Этого хватает,
+  чтобы ответить на вопрос браузера «Открыть Microsoft Word?».
+- На вкладке написано, что она закроется, и есть кнопка «Оставить
+  открытой»: она отменяет закрытие.
+- PDF и прочие файлы не трогаем: их печатают из этой вкладки.
+- Токен кэша app.js поднят; тест панели больше не держит старый токен.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01M4xgPdxGzkTnAV36u8g3je
+---
+ frontend/public/demo/app.js                   |  43 ++++++++
+ frontend/public/demo/index.html               |   2 +-
+ .../tests/dashboard-auto-refresh.test.mjs     |   2 +-
+ frontend/tests/excel-document-open.test.mjs   | 100 +++++++++++++++++-
+ 4 files changed, 142 insertions(+), 5 deletions(-)
+
+diff --git a/frontend/public/demo/app.js b/frontend/public/demo/app.js
+index f9daf9f..7fc5341 100644
+--- a/frontend/public/demo/app.js
++++ b/frontend/public/demo/app.js
+@@ -3869,6 +3869,7 @@ function renderDocumentTargetWindow(targetWindow, options = {}) {
+     officeAppName = "",
+     officeUrl = "",
+     error = false,
++    autoCloseSeconds = 0,
+   } = options;
+   const actions =
+     fileUrl || officeUrl
+@@ -3878,6 +3879,11 @@ function renderDocumentTargetWindow(targetWindow, options = {}) {
+           ${fileUrl ? `<a href="${escapeHtml(fileUrl)}">Скачать документ</a>` : ""}
+         </div>
+         ${officeUrl ? `<p class="hint">Если ${escapeHtml(officeAppName)} не открылся автоматически, нажмите кнопку выше.</p>` : ""}
++        ${
++          autoCloseSeconds > 0
++            ? `<p class="hint" id="document-tab-autoclose">Эта вкладка закроется сама через ${autoCloseSeconds} с. <button type="button" id="document-tab-keep-open">Оставить открытой</button></p>`
++            : ""
++        }
+       `
+       : "";
+   try {
+@@ -3898,6 +3904,7 @@ function renderDocumentTargetWindow(targetWindow, options = {}) {
+     a { display: inline-flex; align-items: center; justify-content: center; min-height: 42px; padding: 0 18px; border: 1px solid #c8d1da; border-radius: 10px; color: #243746; text-decoration: none; font-weight: 600; }
+     a.primary { border-color: #147d64; background: #147d64; color: #fff; }
+     .hint { margin-top: 18px; font-size: 14px; color: #6f7d89; }
++    .hint button { margin-left: 6px; padding: 4px 10px; border: 1px solid #c8d1da; border-radius: 8px; background: #fff; color: #243746; font: inherit; cursor: pointer; }
+   </style>
+ </head>
+ <body>
+@@ -3934,6 +3941,38 @@ function showDocumentTargetError(targetWindow, message) {
+   });
+ }
+ 
++// Сколько живёт вкладка «Документ готов» после запуска Word/Excel. Документ уже открыт в программе,
++// вкладка больше не нужна, а за день их набиралось по сотне. Запаса хватает, чтобы ответить на вопрос
++// браузера «Открыть приложение Microsoft Word?», если галочка «Всегда разрешать» не стоит.
++const OFFICE_DOCUMENT_TAB_CLOSE_SECONDS = 8;
++
++// Закрывает вкладку документа через заданное время и возвращает сотрудника на рабочую вкладку.
++// Кнопка «Оставить открытой» на самой вкладке отменяет закрытие.
++function scheduleDocumentTargetWindowClose(targetWindow, seconds = OFFICE_DOCUMENT_TAB_CLOSE_SECONDS) {
++  if (!targetWindow || targetWindow.closed) return null;
++  let timerId = null;
++  try {
++    const keepOpenButton = targetWindow.document?.getElementById?.("document-tab-keep-open");
++    keepOpenButton?.addEventListener("click", () => {
++      window.clearTimeout(timerId);
++      const notice = targetWindow.document.getElementById("document-tab-autoclose");
++      if (notice) notice.textContent = "Вкладка останется открытой.";
++    });
++  } catch (error) {
++    console.warn("Не удалось подключить кнопку «Оставить открытой»", error);
++  }
++  timerId = window.setTimeout(() => {
++    if (targetWindow.closed) return;
++    try {
++      targetWindow.close();
++      window.focus?.();
++    } catch (error) {
++      console.warn("Не удалось закрыть вкладку документа", error);
++    }
++  }, seconds * 1000);
++  return timerId;
++}
++
+ function openDocumentFileUrl(fileUrl, documentItem = null, targetWindow = null) {
+   const fileName = documentItem?.fileName || documentItem?.file_name || fileUrl;
+   const officeDocument = getOfficeDocumentTarget(fileName, fileUrl);
+@@ -3946,9 +3985,13 @@ function openDocumentFileUrl(fileUrl, documentItem = null, targetWindow = null)
+         fileUrl,
+         officeAppName: officeDocument.appName,
+         officeUrl: destinationUrl,
++        autoCloseSeconds: OFFICE_DOCUMENT_TAB_CLOSE_SECONDS,
+       });
+     }
+     targetWindow.location.href = destinationUrl;
++    if (officeDocument) {
++      scheduleDocumentTargetWindowClose(targetWindow);
++    }
+     return true;
+   }
+   window.location.href = destinationUrl;
+diff --git a/frontend/public/demo/index.html b/frontend/public/demo/index.html
+index 20c7745..e0bfba6 100644
+--- a/frontend/public/demo/index.html
++++ b/frontend/public/demo/index.html
+@@ -100,7 +100,7 @@
+     <script src="./work-status.js?v=20261108-marks-work-status-v1"></script>
+     <script src="./audit-journal.js?v=20261205-set-shift-cycle-day-v1"></script>
+     <script src="./print-agents.js?v=20261205-print-on-this-pc-v1"></script>
+-    <script src="./app.js?v=20261207-dashboard-auto-refresh-v1"></script>
++    <script src="./app.js?v=20261207-document-tab-autoclose-v1"></script>
+     <script src="./blanks-page.js?v=20261205-driver-duplicate-v1"></script>
+     <script src="./services-page.js?v=20261030-semd-services-group-v1"></script>
+     <script src="./client-modal.js?v=20261207-district-word-v1"></script>
+diff --git a/frontend/tests/dashboard-auto-refresh.test.mjs b/frontend/tests/dashboard-auto-refresh.test.mjs
+index 65be9d5..98530d8 100644
+--- a/frontend/tests/dashboard-auto-refresh.test.mjs
++++ b/frontend/tests/dashboard-auto-refresh.test.mjs
+@@ -149,5 +149,5 @@ test("обновление запускается по таймеру, а на 
+   assert.match(appSource, /id="refreshDashboardButton"[^>]*>Обновить</);
+   assert.match(appSource, /getElementById\("refreshDashboardButton"\)\?\.addEventListener\("click", \(\) => \{\s*void loadClientsFromBackend\(appState\.clientSearch\);/);
+   assert.match(extractFunction("loadClientsFromBackend"), /dashboardRowsSnapshot = \{ url, text: responseText \}/);
+-  assert.match(indexSource, /app\.js\?v=20261207-dashboard-auto-refresh-v1/);
++  assert.match(indexSource, /app\.js\?v=\d{8}-[\w-]+/);
+ });
+diff --git a/frontend/tests/excel-document-open.test.mjs b/frontend/tests/excel-document-open.test.mjs
+index 6ec993d..96e6ea5 100644
+--- a/frontend/tests/excel-document-open.test.mjs
++++ b/frontend/tests/excel-document-open.test.mjs
+@@ -35,6 +35,7 @@ const DECLARATIONS = [
+   "buildExcelProtocolUrl",
+   "getOfficeDocumentTarget",
+   "renderDocumentTargetWindow",
++  "scheduleDocumentTargetWindowClose",
+   "openDocumentFileUrl",
+ ];
+ 
+@@ -42,7 +43,8 @@ const DECLARATIONS = [
+ function loadDocumentFunctions(page) {
+   return new Function(
+     "window",
+-    `${DECLARATIONS.map(extractDeclaration).join("\n\n")}
++    `const OFFICE_DOCUMENT_TAB_CLOSE_SECONDS = 8;
++${DECLARATIONS.map(extractDeclaration).join("\n\n")}
+ return {
+   escapeHtml,
+   isWordDocumentFile,
+@@ -51,18 +53,52 @@ return {
+   buildExcelProtocolUrl,
+   getOfficeDocumentTarget,
+   renderDocumentTargetWindow,
++  scheduleDocumentTargetWindowClose,
+   openDocumentFileUrl,
+ };`,
+   )(page);
+ }
+ 
++// Таймеры не идут сами: тест запускает их вызовом page.runTimers().
+ function makePage() {
+-  return { closed: false, location: { href: "" } };
++  const timers = new Map();
++  let nextId = 1;
++  const page = {
++    closed: false,
++    focused: false,
++    location: { href: "" },
++    timers,
++    setTimeout(callback, delay) {
++      const id = nextId++;
++      timers.set(id, { callback, delay });
++      return id;
++    },
++    clearTimeout(id) {
++      timers.delete(id);
++    },
++    focus() {
++      page.focused = true;
++    },
++    runTimers() {
++      for (const [id, timer] of [...timers]) {
++        timers.delete(id);
++        timer.callback();
++      }
++    },
++  };
++  return page;
+ }
+ 
+ // Окно документа: сохраняем HTML, который в него записан, чтобы проверить кнопки и текст.
+ function makeTargetWindow() {
+-  const target = { closed: false, html: "", location: { href: "" } };
++  const target = {
++    closed: false,
++    html: "",
++    location: { href: "" },
++    close() {
++      target.closed = true;
++    },
++  };
+   target.document = {
+     open() {},
+     write(html) {
+@@ -153,3 +189,61 @@ test("окно ошибки выводится без кнопок открыт
+   assert.match(target.html, /Повторите печать\./);
+   assert.doesNotMatch(target.html, /class="actions"/);
+ });
++
++test("вкладка Word закрывается сама и возвращает на рабочую вкладку", () => {
++  const page = makePage();
++  const { openDocumentFileUrl } = loadDocumentFunctions(page);
++  const target = makeTargetWindow();
++  openDocumentFileUrl(WORD_URL, { fileName: "Справка.docx" }, target);
++
++  assert.match(target.html, /Эта вкладка закроется сама через 8 с\./);
++  assert.match(target.html, />Оставить открытой</);
++  assert.equal(page.timers.size, 1);
++  assert.equal([...page.timers.values()][0].delay, 8000);
++  assert.equal(target.closed, false);
++
++  page.runTimers();
++  assert.equal(target.closed, true);
++  assert.equal(page.focused, true);
++});
++
++test("вкладка Excel тоже закрывается сама", () => {
++  const page = makePage();
++  const { openDocumentFileUrl } = loadDocumentFunctions(page);
++  const target = makeTargetWindow();
++  openDocumentFileUrl(EXCEL_URL, { fileName: "Бланк ВУ.xls" }, target);
++  page.runTimers();
++  assert.equal(target.closed, true);
++});
++
++test("кнопка «Оставить открытой» отменяет закрытие", () => {
++  const page = makePage();
++  const { scheduleDocumentTargetWindowClose } = loadDocumentFunctions(page);
++  const target = makeTargetWindow();
++  const elements = {
++    "document-tab-keep-open": {
++      listeners: {},
++      addEventListener(type, listener) {
++        this.listeners[type] = listener;
++      },
++    },
++    "document-tab-autoclose": { textContent: "" },
++  };
++  target.document.getElementById = (id) => elements[id] || null;
++
++  scheduleDocumentTargetWindowClose(target);
++  elements["document-tab-keep-open"].listeners.click();
++  page.runTimers();
++
++  assert.equal(target.closed, false);
++  assert.equal(elements["document-tab-autoclose"].textContent, "Вкладка останется открытой.");
++});
++
++test("PDF остаётся во вкладке: его печатают оттуда", () => {
++  const page = makePage();
++  const { openDocumentFileUrl } = loadDocumentFunctions(page);
++  const target = makeTargetWindow();
++  openDocumentFileUrl(PDF_URL, { fileName: "Выписка.pdf" }, target);
++  assert.equal(target.location.href, PDF_URL);
++  assert.equal(page.timers.size, 0);
++});
+-- 
+2.43.0
+

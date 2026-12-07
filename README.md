@@ -7,3 +7,8 @@
 `git am /путь/к/0001-blank-pack-names.patch`.
 
 Скриншоты проверки лежат в `screenshots/`.
+
+# Автозакрытие вкладки документа (пункт 12)
+
+`0002-document-tab-autoclose.patch` — для `Zent7/vova-medcenter` поверх `main` 2a109a7.
+Ещё не в `main`: пуш ждёт подтверждения. Скриншот: `screenshots/document-tab-autoclose.png`.
