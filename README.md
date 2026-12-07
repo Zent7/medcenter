@@ -7,3 +7,9 @@
 `git am /путь/к/0001-blank-pack-names.patch`.
 
 Скриншоты проверки лежат в `screenshots/`.
+
+# XML МИАЦ по номеру бланка (пункт 1)
+
+`0002-xml-name-by-blank-number.patch` — изменение для `Zent7/vova-medcenter`
+поверх `main` eeda8d0: файл XML называется номером выданного бланка
+(`0000001.xml`). Применить: `git am /путь/к/0002-xml-name-by-blank-number.patch`.
