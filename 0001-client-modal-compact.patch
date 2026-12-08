@@ -1,0 +1,81 @@
+From 7b5231a722c0be2c97417ba801146d79e9b9ffcf Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Tue, 8 Dec 2026 11:16:14 +0000
+Subject: [PATCH] =?UTF-8?q?=D0=9E=D0=BA=D0=BD=D0=BE=20=D0=BD=D0=BE=D0=B2?=
+ =?UTF-8?q?=D0=BE=D0=B3=D0=BE=20=D0=BA=D0=BB=D0=B8=D0=B5=D0=BD=D1=82=D0=B0?=
+ =?UTF-8?q?:=20=D0=BF=D0=BE=D0=BB=20=D0=B2=20=D1=81=D1=82=D1=80=D0=BE?=
+ =?UTF-8?q?=D0=BA=D0=B5=20=D0=A4=D0=98=D0=9E,=20=D1=83=D0=B7=D0=BA=D0=B8?=
+ =?UTF-8?q?=D0=B5=20=D0=BF=D0=BE=D0=BB=D1=8F=20=D0=BB=D0=B8=D1=87=D0=BD?=
+ =?UTF-8?q?=D1=8B=D1=85=20=D0=B4=D0=B0=D0=BD=D0=BD=D1=8B=D1=85?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01M4xgPbrp2dDgg7zdcFUmmV
+---
+ frontend/public/demo/client-modal.js | 18 +++++++++---------
+ frontend/public/demo/styles.css      |  8 +++++++-
+ 2 files changed, 16 insertions(+), 10 deletions(-)
+
+diff --git a/frontend/public/demo/client-modal.js b/frontend/public/demo/client-modal.js
+index 12c4364..bff519f 100644
+--- a/frontend/public/demo/client-modal.js
++++ b/frontend/public/demo/client-modal.js
+@@ -1593,9 +1593,17 @@ function openClientModal(clientId = null, options = {}) {
+             <span>Отчество</span>
+             <input name="middleName" value="${escapeHtml(middleName)}" autocapitalize="words" />
+           </label>
++          <label class="field">
++            <span>Пол</span>
++            <select name="gender">
++              <option value="" ${defaultGender ? "" : "selected"}></option>
++              <option ${defaultGender === "муж" || defaultGender === "M" ? "selected" : ""}>муж</option>
++              <option ${defaultGender === "жен" || defaultGender === "F" ? "selected" : ""}>жен</option>
++            </select>
++          </label>
+         </div>
+ 
+-        <div class="client-create-grid client-create-grid--top">
++        <div class="client-create-grid client-create-grid--personal">
+           <label class="field">
+             <span>Дата рождения</span>
+             <input name="birthDate" data-date-mask value="${escapeHtml(editingClient?.birthDate || "")}" />
+@@ -1608,14 +1616,6 @@ function openClientModal(clientId = null, options = {}) {
+             <span>Из какой страны прибыл</span>
+             <input name="arrivalCountry" maxlength="255" value="${escapeHtml(editingClient?.rawApiClient?.arrival_country || editingClient?.arrivalCountry || "")}" />
+           </label>
+-          <label class="field">
+-            <span>Пол</span>
+-            <select name="gender">
+-              <option value="" ${defaultGender ? "" : "selected"}></option>
+-              <option ${defaultGender === "муж" || defaultGender === "M" ? "selected" : ""}>муж</option>
+-              <option ${defaultGender === "жен" || defaultGender === "F" ? "selected" : ""}>жен</option>
+-            </select>
+-          </label>
+         </div>
+ 
+         </section>
+diff --git a/frontend/public/demo/styles.css b/frontend/public/demo/styles.css
+index ac3118d..2aa01d9 100644
+--- a/frontend/public/demo/styles.css
++++ b/frontend/public/demo/styles.css
+@@ -1662,8 +1662,14 @@ body[data-page="blanks"] .blanks-page__actions {
+   height: 36px;
+ }
+ 
++/* ФИО и пол, ниже дата рождения, гражданство и страна прибытия: поля по длине
++   того, что в них пишут, а не растянуты на всю ширину окна. */
+ .client-create-grid--names {
+-  grid-template-columns: 1.3fr 1fr 1fr;
++  grid-template-columns: minmax(0, 220px) minmax(0, 180px) minmax(0, 220px) minmax(0, 90px);
++}
++
++.client-create-grid--personal {
++  grid-template-columns: minmax(0, 130px) minmax(0, 220px) minmax(0, 220px);
+ }
+ 
+ .client-create-grid--top {
+-- 
+2.43.0
+
