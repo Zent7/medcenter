@@ -10,5 +10,5 @@
 
 # XML за день — по дате обращения
 
-`0002-xml-by-encounter-date.patch` — для `Zent7/vova-medcenter` поверх `main` 0cc8d83.
+`0002-xml-by-encounter-date.patch` — уже в `main` `Zent7/vova-medcenter` (a29a435) и на сайте.
 Применить: `git am /путь/к/0002-xml-by-encounter-date.patch`.
