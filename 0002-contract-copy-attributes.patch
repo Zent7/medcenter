@@ -1,0 +1,307 @@
+From c88d27ab4afdbf0a9ba493adb38696b6022aa93d Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Tue, 8 Dec 2026 12:14:55 +0000
+Subject: [PATCH] =?UTF-8?q?=D0=94=D0=BE=D0=B3=D0=BE=D0=B2=D0=BE=D1=80:=20?=
+ =?UTF-8?q?=D0=B0=D1=82=D1=80=D0=B8=D0=B1=D1=83=D1=82=D1=8B=20=D0=BF=D0=BE?=
+ =?UTF-8?q?=D0=BB=D0=B0=20=D0=BF=D0=BE=D1=8F=D0=B2=D0=BB=D1=8F=D1=8E=D1=82?=
+ =?UTF-8?q?=D1=81=D1=8F=20=D0=B8=20=D0=B2=20=D1=81=D0=B2=D0=BE=D0=B5=D0=B9?=
+ =?UTF-8?q?=20=D0=BA=D0=BE=D0=BF=D0=B8=D0=B8=20=D1=86=D0=B5=D0=BD=D1=82?=
+ =?UTF-8?q?=D1=80=D0=B0?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Заказчик открыл договор и не увидел атрибутов: центр печатает свою
+копию договора, которую правил и загрузил раньше, а набор такую копию
+не заменяет. В ней слова «гражданка», «уведомлен(а)» и т.д. стояли
+текстом и исправлялись только при печати.
+
+- При старте свои копии договора центров (center-<id>/*договор*.docx)
+  получают атрибуты вместо слов: [CitizenCalc], [NotifiedCalc],
+  [AcquaintedCalc], [RegisteredCalc]/[RegisteredCalcCap],
+  [ClientNamedForm]. Остальной текст и правки заказчика не меняются.
+- Прежний файл остаётся рядом: *.before-attributes-<время>.
+- Файл без таких слов не трогается, повторный старт ничего не меняет.
+- Печать для мужчины, женщины и без пола — тот же текст, что и раньше
+  (проверено на трёх версиях договора до атрибутов).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01M4xgPbrL1y8PmdgYUCd2fB
+---
+ backend/app/db/init_db.py                     |   3 +
+ backend/app/services/document_generator.py    |  99 +++++++++++++
+ .../tests/test_contract_copy_attributes.py    | 134 ++++++++++++++++++
+ 3 files changed, 236 insertions(+)
+ create mode 100644 backend/tests/test_contract_copy_attributes.py
+
+diff --git a/backend/app/db/init_db.py b/backend/app/db/init_db.py
+index f56fe0b..a48d910 100644
+--- a/backend/app/db/init_db.py
++++ b/backend/app/db/init_db.py
+@@ -10,6 +10,7 @@ from app.models.blank_form import (
+ )
+ from app.models import *  # noqa: F401,F403
+ from app.services.seed import seed_reference_data
++from app.services.document_generator import convert_center_contract_copies_to_attributes
+ from app.models.center import Center
+ from app.services.template_catalog import (
+     retire_outdated_template_overrides,
+@@ -507,3 +508,5 @@ def init_db() -> None:
+     # метки: разложенная копия проходит ту же проверку, что и загруженная.
+     seed_center_template_defaults([(center_id, code) for center_id, code in centers])
+     retire_outdated_template_overrides()
++    # Свои копии договора центров со словами пола текстом получают атрибуты шаблона.
++    convert_center_contract_copies_to_attributes()
+diff --git a/backend/app/services/document_generator.py b/backend/app/services/document_generator.py
+index b9dbf07..6552cc1 100644
+--- a/backend/app/services/document_generator.py
++++ b/backend/app/services/document_generator.py
+@@ -427,6 +427,105 @@ def _fill_contract_client_sex_forms(xml_text: str, context: dict[str, str]) -> s
+     return xml_text
+ 
+ 
++# Свои копии договора, которые центр загрузил до появления атрибутов, держат
++# слова пола текстом («гражданка», «уведомлен(а)»). При старте переписываем
++# их на атрибуты, чтобы заказчик видел в шаблоне то же, что в общем договоре.
++# (основа слова -> атрибут для строчной буквы, атрибут для заглавной или None)
++CONTRACT_SEX_WORD_ATTRIBUTES = {
++    "граждан": ("[CitizenCalc]", None),
++    "уведомлен": ("[NotifiedCalc]", None),
++    "ознакомлен": ("[AcquaintedCalc]", None),
++    "зарегистрирован": ("[RegisteredCalc]", "[RegisteredCalcCap]"),
++}
++CONTRACT_CLIENT_NAMED_WORD_PATTERN = re.compile(
++    r"(?<![А-Яа-яЁё])"
++    + _tag_tolerant_pattern("именуем")
++    + r"(?![А-Яа-яЁё(])(?="
++    + _XML_TAGS_PATTERN
++    + r"\s"
++    + _XML_TAGS_PATTERN
++    + _tag_tolerant_pattern("в")
++    + r")"
++)
++CONTRACT_BACKUP_SUFFIX = ".before-attributes-"
++
++
++def _replace_word_with_attribute(matched_xml: str, attribute: str) -> str:
++    """Оставляет все теги, а буквы слова заменяет атрибутом на месте первой буквы."""
++
++    parts: list[str] = []
++    placed = False
++    for piece in _XML_TAG_OR_CHAR.findall(matched_xml):
++        if piece.startswith("<") and len(piece) > 1:
++            parts.append(piece)
++        elif not placed:
++            parts.append(attribute)
++            placed = True
++    return "".join(parts)
++
++
++def contract_sex_words_to_attributes(xml_text: str) -> str:
++    """Слова пола клиента в договоре («гражданка», «уведомлен(а)», «именуем») -> атрибуты."""
++
++    xml_text = CONTRACT_CLIENT_NAMED_WORD_PATTERN.sub(
++        lambda match: _replace_word_with_attribute(match.group(0), "[ClientNamedForm]"), xml_text
++    )
++    for stem, template_endings, _endings in CONTRACT_SEX_AGREEMENT_WORDS:
++        lower_attribute, upper_attribute = CONTRACT_SEX_WORD_ATTRIBUTES[stem]
++
++        def to_attribute(match: re.Match[str], lower=lower_attribute, upper=upper_attribute) -> str:
++            first_letter = re.sub(r"<[^>]+>", "", match.group(0))[:1]
++            attribute = upper if first_letter.isupper() else lower
++            if attribute is None:
++                return match.group(0)
++            return _replace_word_with_attribute(match.group(0), attribute)
++
++        xml_text = _contract_sex_word_pattern(stem, template_endings).sub(to_attribute, xml_text)
++    return xml_text
++
++
++def convert_center_contract_copies_to_attributes() -> list[str]:
++    """Переписать слова пола в своих копиях договора центров на атрибуты.
++
++    Файл меняется только если в нём нашлись такие слова; прежний файл остаётся
++    рядом с суффиксом ``.before-attributes-<время>`` (программа его не читает).
++    Возвращает записи «center-<id>/файл» изменённых копий.
++    """
++    from app.services.template_catalog import get_template_overrides_root
++
++    root = get_template_overrides_root()
++    if not root.is_dir():
++        return []
++    converted: list[str] = []
++    for center_dir in sorted(root.iterdir()):
++        if not center_dir.is_dir() or not re.fullmatch(r"center-\d+", center_dir.name):
++            continue
++        for path in sorted(center_dir.iterdir()):
++            if not path.is_file() or path.suffix.lower() != ".docx" or "договор" not in path.name.casefold():
++                continue
++            try:
++                with zipfile.ZipFile(path) as source:
++                    xml_text = source.read("word/document.xml").decode("utf-8")
++                    converted_xml = contract_sex_words_to_attributes(xml_text)
++                    if converted_xml == xml_text:
++                        continue
++                    ET.fromstring(converted_xml)
++                    partial = path.with_name(f"{path.name}.converting")
++                    with zipfile.ZipFile(partial, "w", zipfile.ZIP_DEFLATED) as target:
++                        for item in source.infolist():
++                            data = source.read(item.filename)
++                            if item.filename == "word/document.xml":
++                                data = converted_xml.encode("utf-8")
++                            target.writestr(item, data)
++                stamp = datetime.now().strftime("%Y%m%d%H%M%S")
++                shutil.copy2(path, path.with_name(f"{path.name}{CONTRACT_BACKUP_SUFFIX}{stamp}"))
++                partial.replace(path)
++                converted.append(f"{center_dir.name}/{path.name}")
++            except (OSError, KeyError, UnicodeDecodeError, zipfile.BadZipFile, ParseError):
++                continue
++    return converted
++
++
+ def _prof_29n_static_doctor_replacements(context: dict[str, str]) -> list[str]:
+     return [
+         _first_non_empty(context.get("Prof29ChairmanDoctor"), context.get("Doctor")),
+diff --git a/backend/tests/test_contract_copy_attributes.py b/backend/tests/test_contract_copy_attributes.py
+new file mode 100644
+index 0000000..c274b54
+--- /dev/null
++++ b/backend/tests/test_contract_copy_attributes.py
+@@ -0,0 +1,134 @@
++"""Своя копия договора центра со словами пола текстом получает атрибуты шаблона.
++
++Заказчик правил договор и загрузил его до появления атрибутов [CitizenCalc] и
++других. Такую копию набор не заменяет, поэтому при старте слова в ней
++переписываются на атрибуты, а прежний файл остаётся рядом.
++"""
++
++from __future__ import annotations
++
++import os
++from pathlib import Path
++import re
++import sys
++import tempfile
++import unittest
++import zipfile
++
++
++os.environ.setdefault("ALLOW_SQLITE", "true")
++sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
++
++from app.core.config import settings  # noqa: E402
++from app.services import document_generator  # noqa: E402
++
++
++REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
++CONTRACT_TEMPLATE_PATH = REPOSITORY_ROOT / "assets" / "templates" / "Templates" / "Договор_шаблон_2.docx"
++# Как было в шаблоне до атрибутов; «Зарегистрирован(а)» Word режет на куски.
++OLD_WORDS = {
++    "[ClientNamedForm]": "именуем",
++    "[CitizenCalc]": "гражданка",
++    "[NotifiedCalc]": "уведомлен(а)",
++    "[AcquaintedCalc]": "ознакомлена",
++    "[RegisteredCalcCap]": "З</w:t></w:r><w:r><w:t>арегистрирован</w:t></w:r><w:r><w:t>(а)",
++}
++ATTRIBUTES = ("[ClientNamedForm]", "[CitizenCalc]", "[NotifiedCalc]", "[AcquaintedCalc]", "[RegisteredCalcCap]")
++
++
++def document_text(path: Path) -> str:
++    xml_text = zipfile.ZipFile(path).read("word/document.xml").decode("utf-8")
++    return re.sub(r"<[^>]+>", "", xml_text)
++
++
++def write_old_copy(target: Path) -> None:
++    target.parent.mkdir(parents=True, exist_ok=True)
++    with zipfile.ZipFile(CONTRACT_TEMPLATE_PATH) as source, zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED) as copy:
++        for item in source.infolist():
++            data = source.read(item.filename)
++            if item.filename == "word/document.xml":
++                xml_text = data.decode("utf-8")
++                for attribute, word in OLD_WORDS.items():
++                    xml_text = xml_text.replace(attribute, word)
++                data = xml_text.encode("utf-8")
++            copy.writestr(item, data)
++
++
++class ContractCopyAttributesTests(unittest.TestCase):
++    def setUp(self):
++        self.overrides_dir = tempfile.TemporaryDirectory()
++        self.addCleanup(self.overrides_dir.cleanup)
++        original = settings.document_template_overrides_dir
++        settings.document_template_overrides_dir = self.overrides_dir.name
++        self.addCleanup(setattr, settings, "document_template_overrides_dir", original)
++        self.center_dir = Path(self.overrides_dir.name) / "center-1"
++        self.copy_path = self.center_dir / "Договор_шаблон_2.docx"
++        write_old_copy(self.copy_path)
++
++    def test_old_copy_gets_attributes_and_keeps_backup(self):
++        old_text = document_text(self.copy_path)
++        for attribute in ATTRIBUTES:
++            self.assertNotIn(attribute, old_text)
++
++        converted = document_generator.convert_center_contract_copies_to_attributes()
++
++        self.assertEqual(converted, ["center-1/Договор_шаблон_2.docx"])
++        text = document_text(self.copy_path)
++        for attribute in ATTRIBUTES:
++            self.assertIn(attribute, text)
++        self.assertIn("Я, [CitizenCalc] [ClientCalc], настоящим [NotifiedCalc]", text)
++        self.assertIn("[RegisteredCalcCap] по адресу", text)
++        self.assertNotIn("гражданка", text)
++        # Чужие слова не трогаем: «Потребитель ознакомлен», «уведомлением».
++        self.assertIn("Потребитель ознакомлен с перечнем", text)
++        self.assertIn("уведомлением", text)
++        backups = list(self.center_dir.glob("Договор_шаблон_2.docx.before-attributes-*"))
++        self.assertEqual(len(backups), 1)
++        self.assertEqual(document_text(backups[0]), old_text)
++
++    def test_second_start_changes_nothing(self):
++        document_generator.convert_center_contract_copies_to_attributes()
++        data = self.copy_path.read_bytes()
++
++        self.assertEqual(document_generator.convert_center_contract_copies_to_attributes(), [])
++        self.assertEqual(self.copy_path.read_bytes(), data)
++        self.assertEqual(len(list(self.center_dir.glob("*.before-attributes-*"))), 1)
++
++    def test_converted_copy_prints_words_for_client_sex(self):
++        document_generator.convert_center_contract_copies_to_attributes()
++        cases = {
++            "жен": ("гражданка", "уведомлена", "Зарегистрирована", "именуемая"),
++            "муж": ("гражданин", "уведомлен,", "Зарегистрирован ", "именуемый"),
++        }
++        for sex, words in cases.items():
++            with self.subTest(sex=sex), tempfile.TemporaryDirectory() as output_dir:
++                context = {
++                    "Sex": sex,
++                    "ClientCalc": "Иванова Анна",
++                    "ClientNamedForm": {"муж": "именуемый", "жен": "именуемая"}[sex],
++                    "CitizenCalc": {"муж": "гражданин", "жен": "гражданка"}[sex],
++                    "NotifiedCalc": {"муж": "уведомлен", "жен": "уведомлена"}[sex],
++                    "AcquaintedCalc": {"муж": "ознакомлен", "жен": "ознакомлена"}[sex],
++                    "RegisteredCalc": {"муж": "зарегистрирован", "жен": "зарегистрирована"}[sex],
++                }
++                context["RegisteredCalcCap"] = context["RegisteredCalc"].capitalize()
++                output = Path(output_dir) / "out.docx"
++                document_generator._generate_docx(self.copy_path, output, context, cleanup_xml=True)
++                text = document_text(output)
++                for attribute in ATTRIBUTES:
++                    self.assertNotIn(attribute, text)
++                for word in words:
++                    self.assertIn(word, text)
++
++    def test_other_templates_untouched(self):
++        other = self.center_dir / "ЛМК_справка_шаблон.docx"
++        write_old_copy(other)
++        data = other.read_bytes()
++
++        document_generator.convert_center_contract_copies_to_attributes()
++
++        self.assertEqual(other.read_bytes(), data)
++
++
++if __name__ == "__main__":
++    unittest.main()
+-- 
+2.43.0
+
