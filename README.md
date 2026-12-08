@@ -7,3 +7,8 @@
 `git am /путь/к/0001-blank-pack-names.patch`.
 
 Скриншоты проверки лежат в `screenshots/`.
+
+# XML за день — по дате обращения
+
+`0002-xml-by-encounter-date.patch` — для `Zent7/vova-medcenter` поверх `main` 0cc8d83.
+Применить: `git am /путь/к/0002-xml-by-encounter-date.patch`.

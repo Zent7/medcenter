@@ -1,0 +1,204 @@
+From e8673a78751a39f86ae36a1343a48d39fa3ac355 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Tue, 8 Dec 2026 11:33:26 +0000
+Subject: [PATCH] =?UTF-8?q?XML=20=D0=B7=D0=B0=20=D0=B4=D0=B5=D0=BD=D1=8C:?=
+ =?UTF-8?q?=20=D0=BA=D0=BB=D0=B8=D0=B5=D0=BD=D1=82=D1=8B=20=D0=B4=D0=BD?=
+ =?UTF-8?q?=D1=8F=20=D0=BE=D0=B1=D1=80=D0=B0=D1=89=D0=B5=D0=BD=D0=B8=D1=8F?=
+ =?UTF-8?q?,=20=D0=B0=20=D0=BD=D0=B5=20=D0=B4=D0=BD=D1=8F=20=D0=B2=D1=8B?=
+ =?UTF-8?q?=D0=B4=D0=B0=D1=87=D0=B8=20=D0=B1=D0=BB=D0=B0=D0=BD=D0=BA=D0=B0?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Выгрузка за 7-е собирала бланки, выданные 7-го: туда попадала
+перепечатанная справка клиента за 3-е (7710), а сам день совпадал с
+Главной не по клиентам, а по времени печати. Теперь день XML — дата
+обращения клиента, как строка на Главной: перепечатка уходит в день
+своего обращения, и «Выдано бланков» за день считает тех же клиентов.
+
+Если у файла нет обращения, день берётся по выдаче бланка, затем по
+дате генерации — как раньше.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01M4xgPeUMkiTStKQHs6Y9WK
+---
+ backend/app/services/xml_exports.py | 53 ++++++++++++++++-------------
+ backend/tests/test_xml_exports.py   | 53 +++++++++++++++++++++++++++--
+ 2 files changed, 81 insertions(+), 25 deletions(-)
+
+diff --git a/backend/app/services/xml_exports.py b/backend/app/services/xml_exports.py
+index 8b5d86d..9fe516e 100644
+--- a/backend/app/services/xml_exports.py
++++ b/backend/app/services/xml_exports.py
+@@ -118,32 +118,41 @@ def _xml_documents_query():
+ 
+ 
+ def _xml_document_days(db: Session) -> list[tuple[GeneratedDocument, date]]:
+-    """XML лежит в дне выдачи бланка, а не в дне генерации.
++    """XML лежит в дне обращения клиента — как строка клиента на Главной.
+ 
+-    Иначе пересборка дня на следующее утро переносила бы файлы в новый день, и
+-    за вчера выгрузка осталась бы пустой.
++    Не в дне генерации: иначе пересборка дня на следующее утро переносила бы
++    файлы в новый день. И не в дне выдачи бланка: перепечатка справки клиента
++    за 3-е число 7-го попадала в выгрузку за 7-е, а за 3-е её не было.
+     """
+ 
+     rows = db.execute(
+         _xml_documents_query()
++        .outerjoin(Encounter, GeneratedDocument.encounter_id == Encounter.id)
+         .outerjoin(BlankForm, GeneratedDocument.blank_form_id == BlankForm.id)
+-        .add_columns(BlankForm.issued_at)
++        .add_columns(Encounter.encounter_date, BlankForm.issued_at)
+     ).all()
+-    return [
+-        (
+-            document,
+-            _local_date(issued_at) if issued_at is not None else _local_date(document.generated_at),
+-        )
+-        for document, issued_at in rows
+-    ]
++    result: list[tuple[GeneratedDocument, date]] = []
++    for document, encounter_date, issued_at in rows:
++        if encounter_date is not None:
++            day = encounter_date
++        elif issued_at is not None:
++            day = _local_date(issued_at)
++        else:
++            day = _local_date(document.generated_at)
++        result.append((document, day))
++    return result
+ 
+ 
+-def _issued_miac_blanks(db: Session) -> list[BlankForm]:
+-    """Выданные бланки ВУ, ЧОД и ГИМС живых клиентов — основа дневной выгрузки."""
++def _issued_miac_blanks(db: Session) -> list[tuple[BlankForm, date]]:
++    """Выданные бланки ВУ, ЧОД и ГИМС живых клиентов с днём их обращения.
+ 
+-    return list(
+-        db.execute(
+-            select(BlankForm)
++    Это основа дневной выгрузки: день — дата обращения, а не выдачи бланка.
++    """
++
++    return [
++        (blank, encounter_date)
++        for blank, encounter_date in db.execute(
++            select(BlankForm, Encounter.encounter_date)
+             .join(Client, BlankForm.client_id == Client.id)
+             .join(Encounter, BlankForm.encounter_id == Encounter.id)
+             .where(
+@@ -154,10 +163,8 @@ def _issued_miac_blanks(db: Session) -> list[BlankForm]:
+                 Encounter.deleted_at.is_(None),
+             )
+             .order_by(BlankForm.issued_at, BlankForm.id)
+-        )
+-        .scalars()
+-        .all()
+-    )
++        ).all()
++    ]
+ 
+ 
+ def list_xml_export_days(db: Session) -> list[XmlExportDay]:
+@@ -178,8 +185,8 @@ def list_xml_export_days(db: Session) -> list[XmlExportDay]:
+         else:
+             counts["deleted"] += 1
+ 
+-    for blank in _issued_miac_blanks(db):
+-        day_counts(_local_date(blank.issued_at).isoformat())["blanks"] += 1
++    for _, encounter_day in _issued_miac_blanks(db):
++        day_counts(encounter_day.isoformat())["blanks"] += 1
+ 
+     return [
+         XmlExportDay(
+@@ -307,7 +314,7 @@ def build_xml_day(db: Session, export_date: str) -> XmlBuildResult:
+     """
+ 
+     target_date = _parse_export_date(export_date)
+-    blanks = [blank for blank in _issued_miac_blanks(db) if _local_date(blank.issued_at) == target_date]
++    blanks = [blank for blank, encounter_day in _issued_miac_blanks(db) if encounter_day == target_date]
+     templates = miac_xml_templates_by_blank_type(db)
+ 
+     replaced = 0
+diff --git a/backend/tests/test_xml_exports.py b/backend/tests/test_xml_exports.py
+index 2982b97..57d3c64 100644
+--- a/backend/tests/test_xml_exports.py
++++ b/backend/tests/test_xml_exports.py
+@@ -227,7 +227,16 @@ class XmlExportsTests(unittest.TestCase):
+ 
+ 
+ class XmlDayBuildTests(XmlExportsTests):
+-    def build_day_fixture(self, db, *, issued_at, completed_chairman=True, patient_number=1, last_name="Иванов"):
++    def build_day_fixture(
++        self,
++        db,
++        *,
++        issued_at,
++        completed_chairman=True,
++        patient_number=1,
++        last_name="Иванов",
++        encounter_date=None,
++    ):
+         center = Center(code=f"center-{patient_number}", name="Медцентр")
+         client = Client(
+             patient_number=patient_number,
+@@ -242,7 +251,7 @@ class XmlDayBuildTests(XmlExportsTests):
+         encounter = Encounter(
+             center_id=center.id,
+             client_id=client.id,
+-            encounter_date=issued_at.date(),
++            encounter_date=encounter_date or issued_at.date(),
+             payment_type="cash",
+         )
+         db.add(encounter)
+@@ -445,6 +454,46 @@ class XmlDayBuildTests(XmlExportsTests):
+         self.assertEqual(days["2026-09-22"].available_count, 1)
+         self.assertTrue((self.storage_dir / "xml" / "2026-09-21").is_dir())
+ 
++    def test_blank_printed_later_goes_to_encounter_day(self):
++        """Справку клиента за 3-е перепечатали 7-го: XML — в дне обращения, 3-м."""
++
++        with self.session() as db:
++            self.add_driver_xml_template(db)
++            self.build_day_fixture(
++                db,
++                issued_at=datetime(2026, 12, 7, 10, tzinfo=timezone.utc),
++                encounter_date=date(2026, 12, 3),
++                patient_number=1,
++            )
++            self.build_day_fixture(
++                db,
++                issued_at=datetime(2026, 12, 7, 11, tzinfo=timezone.utc),
++                patient_number=2,
++                last_name="Сидоров",
++            )
++            db.commit()
++
++            seventh = build_xml_day(db, "2026-12-07")
++            db.commit()
++            third = build_xml_day(db, "2026-12-03")
++            db.commit()
++            days = {item.date: item for item in list_xml_export_days(db)}
++            _, seventh_zip = build_xml_export_archive(db, "2026-12-07")
++            _, third_zip = build_xml_export_archive(db, "2026-12-03")
++
++        self.assertEqual(seventh.generated_count, 1)
++        self.assertEqual(third.generated_count, 1)
++        self.assertEqual(days["2026-12-07"].blank_count, 1)
++        self.assertEqual(days["2026-12-03"].blank_count, 1)
++        self.assertEqual(days["2026-12-07"].available_count, 1)
++        self.assertEqual(days["2026-12-03"].available_count, 1)
++
++        import io
++        import zipfile
++
++        self.assertEqual(zipfile.ZipFile(io.BytesIO(seventh_zip)).namelist(), ["0000002.xml"])
++        self.assertEqual(zipfile.ZipFile(io.BytesIO(third_zip)).namelist(), ["0000001.xml"])
++
+ 
+ if __name__ == "__main__":
+     unittest.main()
+-- 
+2.43.0
+
