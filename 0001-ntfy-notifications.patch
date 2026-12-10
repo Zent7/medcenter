@@ -1,0 +1,671 @@
+From 8ca54aff1498770188987233f7196078f3910251 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Thu, 10 Dec 2026 10:54:37 +0000
+Subject: [PATCH] =?UTF-8?q?=D0=A3=D0=B2=D0=B5=D0=B4=D0=BE=D0=BC=D0=BB?=
+ =?UTF-8?q?=D0=B5=D0=BD=D0=B8=D1=8F=20=D0=B0=D0=B4=D0=BC=D0=B8=D0=BD=D0=B0?=
+ =?UTF-8?q?=D0=BC=20=D0=B8=D0=B4=D1=83=D1=82=20=D0=B2=20ntfy=20=D0=B2?=
+ =?UTF-8?q?=D0=BC=D0=B5=D1=81=D1=82=D0=BE=20=D0=BF=D0=BE=D1=87=D1=82=D1=8B?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Письма через SMTP не доходили. Теперь каждое уведомление публикуется
+в топик ntfy, на который админы подписаны в приложении ntfy.
+Почтовый сервис больше не нужен.
+
+- app/services/notifications.py: send_ntfy() отправляет JSON-ом
+  (UTF-8) на NTFY_URL с топиком NTFY_TOPIC; токен NTFY_TOKEN, если он
+  есть, уходит как Bearer. Без топика ничего не отправляется. Ошибка
+  ntfy пишется в лог и не ломает сохранение.
+- Триггеры прежние: правка дня графика, время работы и первая смена,
+  создание графика, смена ФИО клиента. Удаления клиента, всех
+  клиентов и обращения тоже уходят в ntfy.
+- Настройки DELETION_NOTIFY_EMAIL и SMTP_* убраны, вместо них
+  NTFY_URL, NTFY_TOPIC и NTFY_TOKEN (.env.example, DEPLOYMENT.md,
+  AGENTS.md). Миграций нет: почта сотрудника остаётся обычным полем.
+- В «Сотрудники» больше нет надписей про уведомления на почту; токен
+  кэша app.js поднят, тест договора больше не держит старый токен.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01M4xgPf35W7YKT9WtuP4ZMN
+---
+ AGENTS.md                                  |   2 +-
+ DEPLOYMENT.md                              |   9 +-
+ backend/.env.example                       |   4 +
+ backend/app/api/v1/routes/clients.py       |  10 +-
+ backend/app/api/v1/routes/encounters.py    |   4 +-
+ backend/app/api/v1/routes/staff.py         |   2 +-
+ backend/app/api/v1/routes/work_schedule.py |   2 +-
+ backend/app/core/config.py                 |  10 +-
+ backend/app/schemas/user_admin.py          |   2 +-
+ backend/app/services/notifications.py      | 106 +++++++++------------
+ backend/tests/test_notifications.py        |  99 +++++++++++++------
+ frontend/public/demo/app.js                |  16 ++--
+ frontend/public/demo/index.html            |   2 +-
+ frontend/tests/contract-pdf-print.test.mjs |   4 +-
+ frontend/tests/staff-email-notify.test.mjs |   9 +-
+ 15 files changed, 157 insertions(+), 124 deletions(-)
+
+diff --git a/AGENTS.md b/AGENTS.md
+index 51369b4..e6939fb 100644
+--- a/AGENTS.md
++++ b/AGENTS.md
+@@ -138,7 +138,7 @@ Findings come back as `- [Pn] <title> — <absolute path>:<lines>`, P0 highest.
+ **Key env vars** (see `.env.example`):
+ - `DATABASE_URL` — full SQLAlchemy URL
+ - `GENERATED_DOCUMENTS_DIR` — where generated files land (default `storage/generated`)
+-- `DELETION_NOTIFY_EMAIL`, `SMTP_*` — optional email notifications on soft-delete
++- `NTFY_URL`, `NTFY_TOPIC`, `NTFY_TOKEN` — optional admin notifications via ntfy (schedule and work-time changes, client name changes, deletions); no topic means no notifications. There is no email/SMTP sending.
+ 
+ ## Document Generation
+ 
+diff --git a/DEPLOYMENT.md b/DEPLOYMENT.md
+index d7e54d6..c3203f7 100644
+--- a/DEPLOYMENT.md
++++ b/DEPLOYMENT.md
+@@ -36,12 +36,9 @@ DATABASE_URL=postgresql+psycopg://USER:PASSWORD@127.0.0.1:5432/medcenters
+ FRONTEND_ORIGIN=https://your-domain.ru
+ GENERATED_DOCUMENTS_DIR=/var/lib/medcenters/generated
+ DOCUMENT_TEMPLATE_OVERRIDES_DIR=/var/lib/medcenters/template-overrides
+-DELETION_NOTIFY_EMAIL=admin@your-domain.ru
+-SMTP_HOST=smtp.your-provider.ru
+-SMTP_PORT=587
+-SMTP_USER=admin@your-domain.ru
+-SMTP_PASSWORD=change-me
+-SMTP_FROM=admin@your-domain.ru
++NTFY_URL=https://ntfy.sh
++NTFY_TOPIC=medcenter-change-me
++NTFY_TOKEN=
+ ```
+ 
+ Backend service command:
+diff --git a/backend/.env.example b/backend/.env.example
+index c0a0829..18085c8 100644
+--- a/backend/.env.example
++++ b/backend/.env.example
+@@ -8,3 +8,7 @@ GENERATED_DOCUMENTS_DIR=storage/generated
+ DOCUMENT_TEMPLATE_OVERRIDES_DIR=storage/template-overrides
+ XML_EXPORTS_RETENTION_DAYS=30
+ XML_EXPORTS_TIMEZONE=Europe/Moscow
++# Уведомления админам в ntfy; пустой NTFY_TOPIC их выключает.
++NTFY_URL=https://ntfy.sh
++NTFY_TOPIC=
++NTFY_TOKEN=
+diff --git a/backend/app/api/v1/routes/clients.py b/backend/app/api/v1/routes/clients.py
+index ab379e2..b4dc589 100644
+--- a/backend/app/api/v1/routes/clients.py
++++ b/backend/app/api/v1/routes/clients.py
+@@ -29,7 +29,7 @@ from app.services.audit import write_audit_log
+ from app.services.client_centers import client_in_centers_condition, resolve_center_ids, set_client_centers
+ from app.services.client_purge import count_client_data, delete_document_files, purge_all_clients
+ from app.services.duplicates import build_duplicate_check_keys
+-from app.services.notifications import build_deletion_email_body, notify_change, send_deletion_notification
++from app.services.notifications import build_deletion_body, notify_change, send_deletion_notification
+ from app.services.system_user import get_system_user_id
+ 
+ router = APIRouter()
+@@ -551,7 +551,7 @@ def purge_all_clients_endpoint(
+     try:
+         send_deletion_notification(
+             subject="Удалены все клиенты",
+-            body=build_deletion_email_body(
++            body=build_deletion_body(
+                 entity_label="все клиенты всех медцентров",
+                 entity_id=0,
+                 deleted_by=deleted_by,
+@@ -564,7 +564,7 @@ def purge_all_clients_endpoint(
+             ),
+         )
+     except Exception:
+-        # Письмо не должно мешать работе; удаление уже записано в журнал аудита.
++        # Уведомление не должно мешать работе; удаление уже записано в журнал аудита.
+         pass
+     return ClientPurgeResult(**result, files_deleted=files_deleted)
+ 
+@@ -749,7 +749,7 @@ def delete_client(
+     try:
+         send_deletion_notification(
+             subject=f"Удален клиент №{client.patient_number}",
+-            body=build_deletion_email_body(
++            body=build_deletion_body(
+                 entity_label="клиент",
+                 entity_id=client.id,
+                 deleted_by=current_user.full_name,
+@@ -761,7 +761,7 @@ def delete_client(
+             ),
+         )
+     except Exception:
+-        # Email must not block the operator workflow; audit log already keeps the deletion.
++        # The notification must not block the operator workflow; audit log already keeps the deletion.
+         pass
+ 
+ 
+diff --git a/backend/app/api/v1/routes/encounters.py b/backend/app/api/v1/routes/encounters.py
+index 61bfd90..8bb8e2d 100644
+--- a/backend/app/api/v1/routes/encounters.py
++++ b/backend/app/api/v1/routes/encounters.py
+@@ -26,7 +26,7 @@ from app.schemas.payment import PaymentRead
+ from app.services.audit import write_audit_log
+ from app.services.client_centers import ensure_client_in_center
+ from app.services.medical_autofill import autofill_completed_doctors_for_service
+-from app.services.notifications import build_deletion_email_body, send_deletion_notification
++from app.services.notifications import build_deletion_body, send_deletion_notification
+ from app.services.system_user import get_system_user_id
+ 
+ router = APIRouter()
+@@ -314,7 +314,7 @@ def delete_encounter(
+     try:
+         send_deletion_notification(
+             subject=f"Удалено обращение №{encounter.id}",
+-            body=build_deletion_email_body(
++            body=build_deletion_body(
+                 entity_label="обращение",
+                 entity_id=encounter.id,
+                 deleted_by=current_user.full_name,
+diff --git a/backend/app/api/v1/routes/staff.py b/backend/app/api/v1/routes/staff.py
+index 6a4c1d8..ec9d435 100644
+--- a/backend/app/api/v1/routes/staff.py
++++ b/backend/app/api/v1/routes/staff.py
+@@ -303,7 +303,7 @@ def update_staff_email(
+     _: User = Depends(require_admin),
+     db: Session = Depends(get_db),
+ ) -> StaffUserRead:
+-    """Почта сотрудника: на нее приходят уведомления админам; пустое значение ее убирает."""
++    """Почта сотрудника; пустое значение ее убирает. Уведомления идут в ntfy, не на почту."""
+     user = db.execute(select(User).options(*_staff_options()).where(User.id == user_id)).unique().scalar_one_or_none()
+     if user is None or user.role.code not in STAFF_ROLE_CODES:
+         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Сотрудник не найден")
+diff --git a/backend/app/api/v1/routes/work_schedule.py b/backend/app/api/v1/routes/work_schedule.py
+index eaea07b..03a43c2 100644
+--- a/backend/app/api/v1/routes/work_schedule.py
++++ b/backend/app/api/v1/routes/work_schedule.py
+@@ -56,7 +56,7 @@ def _notify_schedule(
+     title: str,
+     lines: list[str],
+ ) -> None:
+-    """Письмо админам об изменении графика сотрудника в медцентре. Вызывать после commit."""
++    """Уведомление админам (ntfy) об изменении графика сотрудника в медцентре. Вызывать после commit."""
+     notify_change(
+         background_tasks,
+         db,
+diff --git a/backend/app/core/config.py b/backend/app/core/config.py
+index 2d906a4..1d229c6 100644
+--- a/backend/app/core/config.py
++++ b/backend/app/core/config.py
+@@ -15,12 +15,10 @@ class Settings(BaseSettings):
+     document_template_overrides_dir: str = "storage/template-overrides"
+     xml_exports_retention_days: int = 30
+     xml_exports_timezone: str = "Europe/Moscow"
+-    deletion_notify_email: str | None = None
+-    smtp_host: str | None = None
+-    smtp_port: int = 587
+-    smtp_user: str | None = None
+-    smtp_password: str | None = None
+-    smtp_from: str | None = None
++    # Уведомления админам через ntfy: без NTFY_TOPIC они выключены. Токен нужен для закрытого топика.
++    ntfy_url: str = "https://ntfy.sh"
++    ntfy_topic: str | None = None
++    ntfy_token: str | None = None
+ 
+     model_config = SettingsConfigDict(
+         env_file=".env",
+diff --git a/backend/app/schemas/user_admin.py b/backend/app/schemas/user_admin.py
+index 5ca918b..d831e69 100644
+--- a/backend/app/schemas/user_admin.py
++++ b/backend/app/schemas/user_admin.py
+@@ -125,7 +125,7 @@ class StaffScheduleUpdate(BaseModel):
+ 
+ 
+ class StaffEmailUpdate(BaseModel):
+-    # Почта сотрудника: на нее приходят уведомления админам. Пустое значение ее убирает.
++    # Почта сотрудника (контакт). Пустое значение ее убирает. Уведомления идут в ntfy, не на почту.
+     email: str | None = None
+ 
+     @field_validator("email", mode="before")
+diff --git a/backend/app/services/notifications.py b/backend/app/services/notifications.py
+index 7d345ea..fc2e926 100644
+--- a/backend/app/services/notifications.py
++++ b/backend/app/services/notifications.py
+@@ -1,74 +1,57 @@
++"""Уведомления админам через ntfy (https://ntfy.sh или свой сервер ntfy).
++
++Сообщение публикуется в топик из настроек (NTFY_TOPIC) JSON-запросом к серверу NTFY_URL; админы
++подписаны на этот топик в приложении ntfy. Без топика ничего не уходит. Ошибка ntfy пишется в лог
++и не ломает сохранение изменения: изменение к этому моменту уже записано.
++"""
++
+ from __future__ import annotations
+ 
+ from datetime import datetime, timezone
+-from email.message import EmailMessage
++import json
+ import logging
+-import smtplib
++import urllib.request
+ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+ 
+ from fastapi import BackgroundTasks
+-from sqlalchemy import select
+ from sqlalchemy.orm import Session
+ 
+ from app.core.config import settings
+-from app.models.user import Role, User
+ 
+ logger = logging.getLogger(__name__)
+ 
++NTFY_TIMEOUT_SECONDS = 10
+ 
+-def send_deletion_notification(subject: str, body: str) -> bool:
+-    if not (settings.deletion_notify_email and settings.smtp_host and settings.smtp_from):
+-        return False
+ 
+-    message = EmailMessage()
+-    message["Subject"] = subject
+-    message["From"] = settings.smtp_from
+-    message["To"] = settings.deletion_notify_email
+-    message.set_content(body)
+-
+-    with smtplib.SMTP(settings.smtp_host, settings.smtp_port, timeout=10) as smtp:
+-        smtp.starttls()
+-        if settings.smtp_user and settings.smtp_password:
+-            smtp.login(settings.smtp_user, settings.smtp_password)
+-        smtp.send_message(message)
+-    return True
++def ntfy_enabled() -> bool:
++    return bool((settings.ntfy_topic or "").strip())
+ 
+ 
+-def send_email(recipients: list[str], subject: str, body: str) -> bool:
+-    """Письмо на список адресов через SMTP из настроек. Без адреса или SMTP ничего не отправляет."""
+-    if not (recipients and settings.smtp_host and settings.smtp_from):
++def send_ntfy(title: str, message: str, *, tags: list[str] | None = None) -> bool:
++    """Публикует сообщение в топик ntfy. Возвращает False, если ntfy не настроен."""
++    if not ntfy_enabled():
+         return False
+ 
+-    message = EmailMessage()
+-    message["Subject"] = subject
+-    message["From"] = settings.smtp_from
+-    message["To"] = ", ".join(recipients)
+-    message.set_content(body)
+-
+-    with smtplib.SMTP(settings.smtp_host, settings.smtp_port, timeout=10) as smtp:
+-        smtp.starttls()
+-        if settings.smtp_user and settings.smtp_password:
+-            smtp.login(settings.smtp_user, settings.smtp_password)
+-        smtp.send_message(message)
++    payload: dict[str, object] = {"topic": settings.ntfy_topic.strip(), "title": title, "message": message}
++    if tags:
++        payload["tags"] = tags
++    headers = {"Content-Type": "application/json"}
++    token = (settings.ntfy_token or "").strip()
++    if token:
++        headers["Authorization"] = f"Bearer {token}"
++
++    # Публикация JSON-ом в корень сервера: заголовок и текст идут в UTF-8 без кодирования заголовков.
++    request = urllib.request.Request(
++        settings.ntfy_url.rstrip("/") + "/",
++        data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
++        headers=headers,
++        method="POST",
++    )
++    with urllib.request.urlopen(request, timeout=NTFY_TIMEOUT_SECONDS) as response:
++        response.read()
+     return True
+ 
+ 
+-def admin_notification_emails(db: Session) -> list[str]:
+-    """Почта активных админов: на нее уходят уведомления об изменениях графика и ФИО клиентов."""
+-    rows = db.execute(
+-        select(User.email)
+-        .join(Role, User.role_id == Role.id)
+-        .where(Role.code == "admin", User.is_active.is_(True), User.email.is_not(None))
+-        .order_by(User.id.asc())
+-    ).scalars().all()
+-    emails: list[str] = []
+-    for email in rows:
+-        normalized = (email or "").strip()
+-        if normalized and normalized not in emails:
+-            emails.append(normalized)
+-    return emails
+-
+-
+ def _local_label(moment: datetime) -> str:
+     try:
+         zone = ZoneInfo(settings.xml_exports_timezone)
+@@ -77,13 +60,13 @@ def _local_label(moment: datetime) -> str:
+     return moment.astimezone(zone).strftime("%d.%m.%Y %H:%M")
+ 
+ 
+-def _deliver(recipients: list[str], subject: str, body: str) -> None:
++def _deliver(title: str, message: str, tags: list[str] | None = None) -> None:
+     try:
+-        if not send_email(recipients, subject, body):
+-            logger.warning("Уведомление не отправлено: SMTP не настроен (%s)", subject)
++        if not send_ntfy(title, message, tags=tags):
++            logger.warning("Уведомление не отправлено: ntfy не настроен (%s)", title)
+     except Exception:
+-        # Изменение уже сохранено; ошибка почты не должна ронять запрос.
+-        logger.exception("Не удалось отправить уведомление: %s", subject)
++        # Изменение уже сохранено; ошибка ntfy не должна ронять запрос.
++        logger.exception("Не удалось отправить уведомление в ntfy: %s", title)
+ 
+ 
+ def notify_change(
+@@ -94,15 +77,20 @@ def notify_change(
+     actor: str,
+     lines: list[str],
+ ) -> None:
+-    """Ставит письмо админам в фоновую отправку. Без адресов админов ничего не делает."""
+-    recipients = admin_notification_emails(db)
+-    if not recipients:
++    """Ставит уведомление админам в фоновую отправку в ntfy. Без топика ntfy ничего не делает."""
++    if not ntfy_enabled():
+         return
+     body = "\n".join([f"Кто изменил: {actor}", f"Когда: {_local_label(datetime.now(timezone.utc))}", *lines])
+-    background_tasks.add_task(_deliver, recipients, f"Медцентр: {title}", body)
++    background_tasks.add_task(_deliver, f"Медцентр: {title}", body, ["pencil2"])
++
++
++def send_deletion_notification(subject: str, body: str) -> None:
++    """Уведомление об удалении в ntfy. Ошибки не выпускает: удаление уже записано в журнал."""
++    if ntfy_enabled():
++        _deliver(f"Медцентр: {subject}", body, ["wastebasket"])
+ 
+ 
+-def build_deletion_email_body(
++def build_deletion_body(
+     *,
+     entity_label: str,
+     entity_id: int,
+diff --git a/backend/tests/test_notifications.py b/backend/tests/test_notifications.py
+index 4d5c5f0..c082024 100644
+--- a/backend/tests/test_notifications.py
++++ b/backend/tests/test_notifications.py
+@@ -1,11 +1,13 @@
+-"""Уведомления админам: адреса админов, отправка в фоне и триггеры.
++"""Уведомления админам в ntfy: запрос к серверу ntfy, отправка в фоне и триггеры.
+ 
+-Письмо уходит на почту активных админов (учетка с почтой в «Сотрудники»). Отправка идет в фоне
+-после ответа, без SMTP ничего не уходит, а ошибка почты не ломает сохранение изменения.
+-Триггеры: правка дня графика, первая смена, создание графика, смена времени смены, ФИО клиента.
++Уведомление публикуется в топик ntfy из настроек (NTFY_TOPIC), почта и SMTP не используются.
++Отправка идет в фоне после ответа, без топика ничего не уходит, а ошибка ntfy не ломает сохранение.
++Триггеры: правка дня графика, первая смена, создание графика, смена времени смены, ФИО клиента,
++удаление клиента.
+ """
+ 
+ from datetime import date, time
++import json
+ from pathlib import Path
+ import sys
+ import unittest
+@@ -38,8 +40,8 @@ from app.schemas.work_schedule import WorkScheduleDayUpdate  # noqa: E402
+ from app.services import notifications  # noqa: E402
+ 
+ 
+-# Настоящая отправка, сохраненная до подмены в тестах: без SMTP она ничего не шлет.
+-REAL_SEND_EMAIL = notifications.send_email
++# Настоящая отправка, сохраненная до подмены в тестах: без топика ntfy она ничего не шлет.
++REAL_SEND_NTFY = notifications.send_ntfy
+ 
+ 
+ def schedule(pattern: str = "2/2", start: time = time(9), end: time = time(20), center_id: int = 1) -> StaffCenterScheduleCreate:
+@@ -66,9 +68,13 @@ class NotificationTests(unittest.TestCase):
+         Base.metadata.create_all(self.engine)
+         self.Session = sessionmaker(bind=self.engine)
+         self.sent: list[tuple[list[str], str, str]] = []
+-        patcher = mock.patch.object(notifications, "send_email", side_effect=self._capture)
++        patcher = mock.patch.object(notifications, "send_ntfy", side_effect=self._capture)
+         patcher.start()
+         self.addCleanup(patcher.stop)
++        for name, value in (("ntfy_url", "https://ntfy.example.com/"), ("ntfy_topic", "medcenter-test"), ("ntfy_token", None)):
++            setting = mock.patch.object(notifications.settings, name, value)
++            setting.start()
++            self.addCleanup(setting.stop)
+         with self.Session() as db:
+             db.add(Center(id=1, code="center-a", name="Мед-Авто"))
+             roles = {code: Role(code=code, name=code) for code in ("admin", "employee")}
+@@ -117,8 +123,8 @@ class NotificationTests(unittest.TestCase):
+         Base.metadata.drop_all(self.engine)
+         self.engine.dispose()
+ 
+-    def _capture(self, recipients, subject, body) -> bool:
+-        self.sent.append((list(recipients), subject, body))
++    def _capture(self, title, message, *, tags=None) -> bool:
++        self.sent.append((list(tags or []), title, message))
+         return True
+ 
+     def _user(self, db, login: str) -> User:
+@@ -126,15 +132,11 @@ class NotificationTests(unittest.TestCase):
+ 
+     @staticmethod
+     def _run(background: BackgroundTasks) -> None:
+-        """Выполняет отложенные письма так же, как их выполнит сервер после ответа."""
++        """Выполняет отложенные уведомления так же, как их выполнит сервер после ответа."""
+         for task in background.tasks:
+             task.func(*task.args, **task.kwargs)
+ 
+-    def test_only_active_admins_with_an_email_receive_changes(self):
+-        with self.Session() as db:
+-            self.assertEqual(notifications.admin_notification_emails(db), ["logdog3@yandex.ru"])
+-
+-    def test_a_change_is_sent_to_the_admin_email(self):
++    def test_a_change_is_sent_to_ntfy(self):
+         with self.Session() as db:
+             background = BackgroundTasks()
+             notifications.notify_change(
+@@ -143,28 +145,58 @@ class NotificationTests(unittest.TestCase):
+             self.assertEqual(len(background.tasks), 1)
+             self._run(background)
+ 
+-        recipients, subject, body = self.sent[0]
+-        self.assertEqual(recipients, ["logdog3@yandex.ru"])
+-        self.assertEqual(subject, "Медцентр: Изменен график работы")
++        tags, title, body = self.sent[0]
++        self.assertEqual(tags, ["pencil2"])
++        self.assertEqual(title, "Медцентр: Изменен график работы")
+         self.assertIn("Кто изменил: Евгений", body)
+         self.assertIn("Сотрудник: Борис", body)
+ 
+-    def test_no_admin_email_means_nothing_is_queued(self):
+-        with self.Session() as db:
+-            self._user(db, "admin").email = None
+-            db.commit()
++    def test_no_ntfy_topic_means_nothing_is_queued(self):
++        with mock.patch.object(notifications.settings, "ntfy_topic", "  "), self.Session() as db:
+             background = BackgroundTasks()
+             notifications.notify_change(background, db, title="Изменен график работы", actor="Евгений", lines=[])
+ 
+         self.assertEqual(background.tasks, [])
+ 
+     def test_a_failed_send_is_logged_and_does_not_raise(self):
+-        with mock.patch.object(notifications, "send_email", side_effect=OSError("smtp недоступен")):
+-            notifications._deliver(["logdog3@yandex.ru"], "Медцентр: тест", "Текст")
+-
+-    def test_nothing_is_sent_without_smtp_settings(self):
+-        with mock.patch.object(notifications.settings, "smtp_host", None):
+-            self.assertFalse(REAL_SEND_EMAIL(["logdog3@yandex.ru"], "Тема", "Текст"))
++        with mock.patch.object(notifications, "send_ntfy", side_effect=OSError("ntfy недоступен")):
++            with self.assertLogs(notifications.logger, level="ERROR"):
++                notifications._deliver("Медцентр: тест", "Текст")
++
++    def test_nothing_is_sent_without_an_ntfy_topic(self):
++        with mock.patch.object(notifications.settings, "ntfy_topic", None), mock.patch(
++            "urllib.request.urlopen"
++        ) as urlopen:
++            self.assertFalse(REAL_SEND_NTFY("Тема", "Текст"))
++        urlopen.assert_not_called()
++
++    def test_ntfy_request_is_json_in_utf8_to_the_server(self):
++        with mock.patch("urllib.request.urlopen") as urlopen:
++            self.assertTrue(REAL_SEND_NTFY("Медцентр: Изменено ФИО клиента", "Было: Петров", tags=["pencil2"]))
++
++        request = urlopen.call_args.args[0]
++        self.assertEqual(urlopen.call_args.kwargs["timeout"], notifications.NTFY_TIMEOUT_SECONDS)
++        self.assertEqual(request.full_url, "https://ntfy.example.com/")
++        self.assertEqual(request.get_method(), "POST")
++        self.assertEqual(request.get_header("Content-type"), "application/json")
++        self.assertIsNone(request.get_header("Authorization"))
++        self.assertEqual(
++            json.loads(request.data.decode("utf-8")),
++            {
++                "topic": "medcenter-test",
++                "title": "Медцентр: Изменено ФИО клиента",
++                "message": "Было: Петров",
++                "tags": ["pencil2"],
++            },
++        )
++
++    def test_ntfy_token_is_sent_as_bearer(self):
++        with mock.patch.object(notifications.settings, "ntfy_token", " tk_secret "), mock.patch(
++            "urllib.request.urlopen"
++        ) as urlopen:
++            REAL_SEND_NTFY("Тема", "Текст")
++
++        self.assertEqual(urlopen.call_args.args[0].get_header("Authorization"), "Bearer tk_secret")
+ 
+     def test_staff_email_is_trimmed_and_checked(self):
+         self.assertEqual(StaffEmailUpdate(email="  logdog3@yandex.ru ").email, "logdog3@yandex.ru")
+@@ -316,6 +348,17 @@ class NotificationTests(unittest.TestCase):
+         self.assertIn("Стало: Иванов Иван Иванович", body)
+         self.assertEqual(same_name.tasks, [])
+ 
++    def test_a_client_deletion_is_sent_to_ntfy(self):
++        with self.Session() as db:
++            admin = self._user(db, "admin")
++            created = clients_routes.create_client(client_create("Петров", [1]), db=db, current_user=admin)
++            clients_routes.delete_client(created.id, db=db, current_user=admin)
++
++        tags, title, body = self.sent[0]
++        self.assertEqual(tags, ["wastebasket"])
++        self.assertTrue(title.startswith("Медцентр: Удален клиент"))
++        self.assertIn("ФИО: Петров Иван Иванович", body)
++
+ 
+ if __name__ == "__main__":
+     unittest.main()
+diff --git a/frontend/public/demo/app.js b/frontend/public/demo/app.js
+index 4777dbb..9b291ba 100644
+--- a/frontend/public/demo/app.js
++++ b/frontend/public/demo/app.js
+@@ -3630,7 +3630,7 @@ async function updateDemoStaffSchedule(userId, payload) {
+   }
+ }
+ 
+-// Почта для уведомлений админа; пустая строка ее убирает. Ошибку возвращает, форма остается с вводом.
++// Почта админа (контакт); пустая строка ее убирает. Уведомления идут в ntfy, не на почту. Ошибку возвращает, форма остается с вводом.
+ async function updateDemoStaffEmail(userId, email) {
+   try {
+     const updatedUser = await apiRequest(`/staff/${encodeURIComponent(userId)}/email`, {
+@@ -3642,7 +3642,7 @@ async function updateDemoStaffEmail(userId, email) {
+     data.editingStaffEmailId = null;
+     persistDemoState();
+     renderApp();
+-    showToast(email ? "Почта для уведомлений сохранена" : "Почта для уведомлений убрана");
++    showToast(email ? "Почта сохранена" : "Почта убрана");
+     return "";
+   } catch (error) {
+     return humanizeApiError(error, "Не удалось сохранить почту");
+@@ -8316,15 +8316,15 @@ function showStaffScheduleEditError(form, message) {
+   note.classList.remove("hidden");
+ }
+ 
+-// Почта для уведомлений админа: форма открывается кнопкой «Почта» в его строке.
++// Почта админа: форма открывается кнопкой «Почта» в его строке.
+ function renderStaffEmailEditForm(user) {
+   return `
+     <form class="employee-centers-edit" data-staff-email-form="${escapeHtml(user.id)}">
+       <label class="employee-email">
+-        <span>Почта для уведомлений</span>
++        <span>Почта</span>
+         <input type="email" name="email" value="${escapeHtml(user.email || "")}" maxlength="255" placeholder="name@example.com" />
+       </label>
+-      <div class="employee-centers__hint">На эту почту приходят уведомления: изменения графика работы и ФИО клиентов. Пустое поле убирает почту.</div>
++      <div class="employee-centers__hint">Пустое поле убирает почту. Уведомления об изменениях приходят в ntfy, а не на почту.</div>
+       <div class="note employee-note employee-note--error hidden" data-staff-email-error></div>
+       <div class="actions">
+         <button class="primary-button" type="submit">Сохранить</button>
+@@ -8476,13 +8476,13 @@ function renderEmployeePage() {
+                                 <div class="actions">
+                                   <span class="status ${user.is_active ? "ok" : "warn"}">${user.is_active ? "Активен" : "Отключен"}</span>
+                                   <button class="ghost-button" type="button" data-edit-staff-schedule="${escapeHtml(user.id)}">График</button>
+-                                  ${user.role?.code === "admin" ? `<button class="ghost-button" type="button" data-edit-staff-email="${escapeHtml(user.id)}" title="Почта, на которую приходят уведомления">Почта</button>` : ""}
++                                  ${user.role?.code === "admin" ? `<button class="ghost-button" type="button" data-edit-staff-email="${escapeHtml(user.id)}" title="Почта админа">Почта</button>` : ""}
+                                   ${user.all_centers ? "" : `<button class="ghost-button" type="button" data-edit-staff-centers="${escapeHtml(user.id)}">Центры</button>`}
+                                   ${user.is_active && Number(user.id) !== Number(appState.auth.userId) ? `<button class="ghost-button" type="button" data-delete-staff-user="${escapeHtml(user.id)}" data-delete-staff-name="${escapeHtml(user.full_name || user.login || "сотрудник")}">Удалить</button>` : ""}
+                                 </div>
+                               </div>
+                               <div class="table-row__meta">${escapeHtml(user.login)} · ${escapeHtml(user.role?.name || "Без роли")} · ${escapeHtml(formatStaffCenterLabel(user))}</div>
+-                              ${user.role?.code === "admin" ? `<div class="table-row__meta">Почта для уведомлений: ${escapeHtml(user.email || "не указана")}</div>` : ""}
++                              ${user.role?.code === "admin" ? `<div class="table-row__meta">Почта: ${escapeHtml(user.email || "не указана")}</div>` : ""}
+                               ${
+                                 Number(data.editingStaffCentersId) === Number(user.id)
+                                   ? `
+@@ -14877,7 +14877,7 @@ function bindContentEvents() {
+     });
+   });
+ 
+-  // Почта для уведомлений админа: форма открывается кнопкой «Почта» в его строке.
++  // Почта админа: форма открывается кнопкой «Почта» в его строке.
+   contentRoot.querySelectorAll("[data-edit-staff-email]").forEach((button) => {
+     button.addEventListener("click", () => {
+       const userId = Number(button.dataset.editStaffEmail || 0);
+diff --git a/frontend/public/demo/index.html b/frontend/public/demo/index.html
+index c773ea3..cc5eb59 100644
+--- a/frontend/public/demo/index.html
++++ b/frontend/public/demo/index.html
+@@ -100,7 +100,7 @@
+     <script src="./work-status.js?v=20261108-marks-work-status-v1"></script>
+     <script src="./audit-journal.js?v=20261205-set-shift-cycle-day-v1"></script>
+     <script src="./print-agents.js?v=20261205-print-on-this-pc-v1"></script>
+-    <script src="./app.js?v=20261209-contract-pdf-print-v3"></script>
++    <script src="./app.js?v=20261210-ntfy-notify-v1"></script>
+     <script src="./blanks-page.js?v=20261205-driver-duplicate-v1"></script>
+     <script src="./services-page.js?v=20261030-semd-services-group-v1"></script>
+     <script src="./client-modal.js?v=20261208-city-dedup-v1"></script>
+diff --git a/frontend/tests/contract-pdf-print.test.mjs b/frontend/tests/contract-pdf-print.test.mjs
+index 1ac9262..1f99cc0 100644
+--- a/frontend/tests/contract-pdf-print.test.mjs
++++ b/frontend/tests/contract-pdf-print.test.mjs
+@@ -174,7 +174,9 @@ test("если PDF не собрался, договор открывается
+ });
+ 
+ test("кэш app.js поднят под печать договора в PDF", () => {
+-  assert.match(indexSource, /app\.js\?v=20261209-contract-pdf-print-v3/);
++  // Токен не ниже поднятого под печать договора: следующие правки app.js поднимают его дальше.
++  const token = indexSource.match(/app\.js\?v=(\d{8})-/)?.[1];
++  assert.ok(token && token >= "20261209", `токен кэша app.js: ${token}`);
+ });
+ 
+ // «ОК + договор» (autoOpenFile) и кнопка «Договор» на странице документов (forceGenerate)
+diff --git a/frontend/tests/staff-email-notify.test.mjs b/frontend/tests/staff-email-notify.test.mjs
+index 6d21c34..868f31c 100644
+--- a/frontend/tests/staff-email-notify.test.mjs
++++ b/frontend/tests/staff-email-notify.test.mjs
+@@ -4,9 +4,9 @@ import { dirname, resolve } from "node:path";
+ import test from "node:test";
+ import { fileURLToPath } from "node:url";
+ 
+-// Почта для уведомлений админа: кнопка «Почта» в строке админа в «Сотрудники», форма с полем почты и
+-// сохранение через PUT /staff/{id}/email. Уведомления уходят на эти адреса, поэтому проверяем связку
+-// в app.js по исходнику: модуль работает только внутри программы.
++// Почта админа: кнопка «Почта» в строке админа в «Сотрудники», форма с полем почты и сохранение через
++// PUT /staff/{id}/email. Уведомления идут в ntfy, не на почту, и интерфейс больше не обещает письма.
++// Проверяем связку в app.js по исходнику: модуль работает только внутри программы.
+ 
+ const testDir = dirname(fileURLToPath(import.meta.url));
+ const appSource = readFileSync(resolve(testDir, "../public/demo/app.js"), "utf8").replace(/\r\n/g, "\n");
+@@ -27,7 +27,8 @@ function functionBody(name) {
+ 
+ test("строка админа: кнопка «Почта» и строка с адресом только у админов", () => {
+   assert.match(appSource, /user\.role\?\.code === "admin" \? `<button class="ghost-button" type="button" data-edit-staff-email=/);
+-  assert.match(appSource, /Почта для уведомлений: \$\{escapeHtml\(user\.email \|\| "не указана"\)\}/);
++  assert.match(appSource, /Почта: \$\{escapeHtml\(user\.email \|\| "не указана"\)\}/);
++  assert.doesNotMatch(appSource, /Почта для уведомлений|приходят уведомления/);
+   assert.match(appSource, /Number\(data\.editingStaffEmailId\) === Number\(user\.id\)\s*\? renderStaffEmailEditForm\(user\)/);
+ });
+ 
+-- 
+2.43.0
+
