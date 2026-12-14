@@ -1,0 +1,862 @@
+From 8a33ffdacbde4331310c80ae8926f8da3ca2ab2d Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Mon, 14 Dec 2026 13:14:57 +0000
+Subject: [PATCH] Open every Word and Excel document as PDF over the program
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+All generated Word and Excel documents (not only the contract) now open
+as a PDF over the program in the same tab and go straight to the print
+dialog. The "document is being built" tab is closed once the PDF
+arrives, so tabs no longer pile up. If the PDF fails, the document opens
+as before and a Word/Excel tab still closes itself.
+
+- New admin switch "Остальные документы Word и Excel через PDF"
+  (print_settings.pdf_other, migration 20261214_0040, on by default);
+  switching it off is the rollback. ГИМС and the driver certificate keep
+  their own switches.
+- A PUT without pdf_other (old cached tab) keeps the stored value.
+- app.js cache token bumped.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01M4xgPeFP9bCvgQ2Pmp46kE
+---
+ AGENTS.md                                     |   5 +-
+ backend/app/api/v1/routes/print_settings.py   |   8 +-
+ backend/app/models/print_settings.py          |   4 +-
+ backend/app/schemas/print_settings.py         |   9 +-
+ backend/app/services/print_settings.py        |  23 +-
+ ...61214_0040_add_print_settings_pdf_other.py |  35 +++
+ backend/tests/test_print_settings.py          |  26 +++
+ frontend/public/demo/app.js                   | 133 +++++-------
+ frontend/public/demo/index.html               |   2 +-
+ frontend/tests/contract-pdf-print.test.mjs    | 200 +++++++++++-------
+ 10 files changed, 278 insertions(+), 167 deletions(-)
+ create mode 100644 backend/migrations/versions/20261214_0040_add_print_settings_pdf_other.py
+
+diff --git a/AGENTS.md b/AGENTS.md
+index 5912dd4..0833c7c 100644
+--- a/AGENTS.md
++++ b/AGENTS.md
+@@ -171,7 +171,10 @@ A batch's number width is exactly the digits the operator typed (`batch_number_w
+ 
+ ## Printing Through PDF
+ 
+-Where a workstation has no print agent, a document opens for manual printing (`openGeneratedDocumentDirectly()` in `app.js`). The contract always opens there as a PDF in the browser (`GET /documents/generated/{file}/pdf`, LibreOffice in the backend image; nothing is kept on disk). Since December 2026 the ГИМС certificate and both sides of the driver certificate can take the same path as a trial: the admin switches each on or off in «Сотрудники» → «Печать через PDF» (`/print-settings`, table `print_settings`, migration `20261213_0039`; GET for every employee, PUT admin-only). Without a saved row ГИМС goes through PDF and the driver certificate does not. Switching one off is the rollback: that certificate prints as before, with no deployment. The frontend recognises them by the generated file name (`PDF_CERTIFICATE_FILE_PREFIXES`) and re-reads the settings before each such print.
++Where a workstation has no print agent, a document opens for manual printing (`openGeneratedDocumentDirectly()` in `app.js`). The contract always opens there as a PDF in the browser (`GET /documents/generated/{file}/pdf`, LibreOffice in the backend image; nothing is kept on disk). Since December 2026 the ГИМС certificate and both sides of the driver certificate can take the same path as a trial: the admin switches each on or off in «Сотрудники» → «Печать через PDF» (`/print-settings`, table `print_settings`, migration `20261213_0039`; GET for every employee, PUT admin-only). Without a saved row ГИМС goes through PDF and the driver certificate does not. Switching one off is the rollback: that certificate prints as before, with no deployment. The frontend recognises them by the generated file name (`PDF_CERTIFICATE_FILE_PREFIXES`) and re-reads the settings before each such print. Every other generated Word or Excel document (086, выписки, анкеты, 071у and the rest) goes through PDF too, under the third switch «Остальные документы Word и Excel через PDF» (`pdf_other`, migration `20261214_0040`, on by default and when the settings fail to load; a PUT without `pdf_other` from an old tab keeps the stored value). The clinic asked for it in December 2026: Word and Excel opened each document in a new tab, and the tabs piled up.
++
++- The PDF is always shown over the program in the same tab (`openPdfPrintOverlay`), with «Печать» and «Закрыть», and the print dialog opens at once. The «Документ формируется» tab that a print button opens before the document is built is closed as soon as the PDF arrives. If the PDF fails, the document opens as before in that tab, and a Word/Excel tab still closes itself after `OFFICE_DOCUMENT_TAB_CLOSE_SECONDS`.
++- Excel documents get the 100 % scale hint (`PDF_BLANK_PRINT_HINT`). A pre-printed blank switched to PDF this way (071у and others) must still be checked on plain paper laid over a real blank; if one does not fit, switch «Остальные документы» off.
+ 
+ - LibreOffice reuses one profile per conversion slot (two slots) instead of building a profile for every conversion; a failed conversion deletes its slot's profile.
+ - Each slot keeps LibreOffice running (`app/services/office_worker.py`, started with the system `/usr/bin/python3`, which has `uno` from `python3-uno`; `OFFICE_WORKER_PYTHON` names another interpreter, `off` disables it). The contract then takes about 0.2 s instead of 0.5–0.7 s for a fresh LibreOffice. If the worker cannot start, hangs or fails on a document, it is stopped and the document is converted by a one-off `soffice --convert-to` as before, so printing never depends on the worker. `/api/v1/health` reports `pdf_engine` (`libreoffice-worker`, or `libreoffice-per-document: reason`) and `pdf_warm_conversion_ms`, the contract's conversion time on the running LibreOffice measured at startup.
+diff --git a/backend/app/api/v1/routes/print_settings.py b/backend/app/api/v1/routes/print_settings.py
+index a6f18fe..a29cad1 100644
+--- a/backend/app/api/v1/routes/print_settings.py
++++ b/backend/app/api/v1/routes/print_settings.py
+@@ -8,7 +8,7 @@ from app.schemas.print_settings import PrintSettingsRead, PrintSettingsUpdate
+ from app.services import print_settings
+ from app.services.audit import write_audit_log
+ 
+-# Печать справок через PDF. Читает любой сотрудник (программа решает, как открыть справку),
++# Печать документов через PDF. Читает любой сотрудник (программа решает, как открыть справку),
+ # меняет только админ.
+ router = APIRouter()
+ 
+@@ -24,14 +24,16 @@ def update_print_settings(
+     admin: User = Depends(require_admin),
+     db: Session = Depends(get_db),
+ ) -> PrintSettingsRead:
+-    row = print_settings.update_print_settings(db, pdf_gims=payload.pdf_gims, pdf_driver=payload.pdf_driver)
++    row = print_settings.update_print_settings(
++        db, pdf_gims=payload.pdf_gims, pdf_driver=payload.pdf_driver, pdf_other=payload.pdf_other
++    )
+     write_audit_log(
+         db,
+         entity_type="print_settings",
+         entity_id=row.id,
+         action="update",
+         user_id=admin.id,
+-        payload_json={"pdf_gims": row.pdf_gims, "pdf_driver": row.pdf_driver},
++        payload_json={"pdf_gims": row.pdf_gims, "pdf_driver": row.pdf_driver, "pdf_other": row.pdf_other},
+     )
+     db.commit()
+     return PrintSettingsRead(**print_settings.resolve_print_settings(db))
+diff --git a/backend/app/models/print_settings.py b/backend/app/models/print_settings.py
+index be770c4..a216464 100644
+--- a/backend/app/models/print_settings.py
++++ b/backend/app/models/print_settings.py
+@@ -9,7 +9,8 @@ class PrintSettings(TimestampMixin, Base):
+     """Какие справки печатаются из браузера через PDF, а не открываются в Excel. Одна строка (id = 1).
+ 
+     Договор печатается через PDF всегда. Справки ГИМС и водительская — на пробу, с декабря 2026:
+-    админ включает и выключает их сам, и выключенная справка печатается, как раньше. Пока строки нет,
++    админ включает и выключает их сам, и выключенная справка печатается, как раньше. Остальные документы
++    Word и Excel (pdf_other) — тоже через PDF, переключатель для отката. Пока строки нет,
+     действуют значения по умолчанию из app/services/print_settings.py.
+     """
+ 
+@@ -18,3 +19,4 @@ class PrintSettings(TimestampMixin, Base):
+     id: Mapped[int] = mapped_column(primary_key=True)
+     pdf_gims: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true")
+     pdf_driver: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
++    pdf_other: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true")
+diff --git a/backend/app/schemas/print_settings.py b/backend/app/schemas/print_settings.py
+index 51b73a4..0683433 100644
+--- a/backend/app/schemas/print_settings.py
++++ b/backend/app/schemas/print_settings.py
+@@ -6,7 +6,12 @@ class PrintSettingsRead(BaseModel):
+     pdf_gims: bool
+     # Водительская справка (обе стороны) печатается из браузера через PDF.
+     pdf_driver: bool
++    # Остальные документы Word и Excel открываются PDF-ом поверх программы, как договор.
++    pdf_other: bool
+ 
+ 
+-class PrintSettingsUpdate(PrintSettingsRead):
+-    pass
++class PrintSettingsUpdate(BaseModel):
++    pdf_gims: bool
++    pdf_driver: bool
++    # Нет в запросе (вкладка старой версии программы) — значение не меняется.
++    pdf_other: bool | None = None
+diff --git a/backend/app/services/print_settings.py b/backend/app/services/print_settings.py
+index 89b1498..e0cd41b 100644
+--- a/backend/app/services/print_settings.py
++++ b/backend/app/services/print_settings.py
+@@ -1,4 +1,5 @@
+-"""Какие справки печатаются через PDF: ГИМС и водительская на пробу, админ включает и выключает сами.
++"""Какие документы печатаются через PDF: ГИМС и водительская на пробу, остальные документы Word и Excel
++тоже; админ включает и выключает их сам.
+ 
+ Выключенная справка печатается, как до пробы: печатным агентом или в Excel. Это откат без
+ выкладки новой версии программы.
+@@ -12,6 +13,9 @@ SETTINGS_ROW_ID = 1
+ # Пока админ ничего не сохранял: ГИМС через PDF (проба), водительская — как раньше.
+ DEFAULT_PDF_GIMS = True
+ DEFAULT_PDF_DRIVER = False
++# Остальные документы Word и Excel (справки, выписки, анкеты) с декабря 2026 открываются PDF-ом
++# поверх программы, как договор, а не в Word или Excel в новой вкладке.
++DEFAULT_PDF_OTHER = True
+ 
+ 
+ def stored_settings(db: Session) -> PrintSettings | None:
+@@ -21,16 +25,27 @@ def stored_settings(db: Session) -> PrintSettings | None:
+ def resolve_print_settings(db: Session) -> dict[str, bool]:
+     row = stored_settings(db)
+     if row is None:
+-        return {"pdf_gims": DEFAULT_PDF_GIMS, "pdf_driver": DEFAULT_PDF_DRIVER}
+-    return {"pdf_gims": bool(row.pdf_gims), "pdf_driver": bool(row.pdf_driver)}
++        return {"pdf_gims": DEFAULT_PDF_GIMS, "pdf_driver": DEFAULT_PDF_DRIVER, "pdf_other": DEFAULT_PDF_OTHER}
++    return {
++        "pdf_gims": bool(row.pdf_gims),
++        "pdf_driver": bool(row.pdf_driver),
++        "pdf_other": DEFAULT_PDF_OTHER if row.pdf_other is None else bool(row.pdf_other),
++    }
+ 
+ 
+-def update_print_settings(db: Session, *, pdf_gims: bool, pdf_driver: bool) -> PrintSettings:
++def update_print_settings(
++    db: Session, *, pdf_gims: bool, pdf_driver: bool, pdf_other: bool | None = None
++) -> PrintSettings:
+     row = stored_settings(db)
+     if row is None:
+         row = PrintSettings(id=SETTINGS_ROW_ID)
+         db.add(row)
+     row.pdf_gims = pdf_gims
+     row.pdf_driver = pdf_driver
++    # Старая вкладка программы присылает только две справки: остальные документы не трогаем.
++    if pdf_other is not None:
++        row.pdf_other = pdf_other
++    elif row.pdf_other is None:
++        row.pdf_other = DEFAULT_PDF_OTHER
+     db.flush()
+     return row
+diff --git a/backend/migrations/versions/20261214_0040_add_print_settings_pdf_other.py b/backend/migrations/versions/20261214_0040_add_print_settings_pdf_other.py
+new file mode 100644
+index 0000000..33645ac
+--- /dev/null
++++ b/backend/migrations/versions/20261214_0040_add_print_settings_pdf_other.py
+@@ -0,0 +1,35 @@
++"""Печать через PDF: переключатель остальных документов Word и Excel.
++
++Revision ID: 20261214_0040
++Revises: 20261213_0039
++Create Date: 2026-12-14
++
++Колонка pdf_other: справки, выписки и анкеты Word и Excel открываются PDF-ом поверх программы,
++как договор. По умолчанию включено; выключить — откат без выкладки.
++"""
++
++from collections.abc import Sequence
++
++import sqlalchemy as sa
++from alembic import op
++
++
++revision: str = "20261214_0040"
++down_revision: str | None = "20261213_0039"
++branch_labels: str | Sequence[str] | None = None
++depends_on: str | Sequence[str] | None = None
++
++TABLE = "print_settings"
++COLUMN = "pdf_other"
++
++
++def upgrade() -> None:
++    # На пустой базе первая миграция (Base.metadata.create_all) уже создала колонку по модели.
++    columns = {column["name"] for column in sa.inspect(op.get_bind()).get_columns(TABLE)}
++    if COLUMN in columns:
++        return
++    op.add_column(TABLE, sa.Column(COLUMN, sa.Boolean(), nullable=False, server_default=sa.true()))
++
++
++def downgrade() -> None:
++    op.drop_column(TABLE, COLUMN)
+diff --git a/backend/tests/test_print_settings.py b/backend/tests/test_print_settings.py
+index 2351c89..be9b9ab 100644
+--- a/backend/tests/test_print_settings.py
++++ b/backend/tests/test_print_settings.py
+@@ -45,6 +45,32 @@ class PrintSettingsTests(unittest.TestCase):
+         with self.Session() as db:
+             settings = routes.read_print_settings(db=db)
+         self.assertEqual((settings.pdf_gims, settings.pdf_driver), (True, False))
++        self.assertTrue(settings.pdf_other, "остальные документы по умолчанию открываются PDF-ом")
++
++    def test_admin_switches_other_documents_and_old_tab_keeps_them(self):
++        with self.Session() as db:
++            saved = routes.update_print_settings(
++                PrintSettingsUpdate(pdf_gims=True, pdf_driver=False, pdf_other=False), admin=self._admin(db), db=db
++            )
++            self.assertFalse(saved.pdf_other)
++        with self.Session() as db:
++            # Вкладка старой версии присылает только две справки: остальные документы остаются выключенными.
++            saved = routes.update_print_settings(
++                PrintSettingsUpdate(pdf_gims=False, pdf_driver=True), admin=self._admin(db), db=db
++            )
++            self.assertEqual((saved.pdf_gims, saved.pdf_driver, saved.pdf_other), (False, True, False))
++        with self.Session() as db:
++            saved = routes.update_print_settings(
++                PrintSettingsUpdate(pdf_gims=False, pdf_driver=True, pdf_other=True), admin=self._admin(db), db=db
++            )
++            self.assertTrue(saved.pdf_other)
++
++    def test_first_save_from_old_tab_keeps_other_documents_on(self):
++        with self.Session() as db:
++            saved = routes.update_print_settings(
++                PrintSettingsUpdate(pdf_gims=True, pdf_driver=True), admin=self._admin(db), db=db
++            )
++            self.assertTrue(saved.pdf_other)
+ 
+     def test_admin_switches_both_and_can_roll_back(self):
+         with self.Session() as db:
+diff --git a/frontend/public/demo/app.js b/frontend/public/demo/app.js
+index 233dee9..0410630 100644
+--- a/frontend/public/demo/app.js
++++ b/frontend/public/demo/app.js
+@@ -3681,8 +3681,9 @@ function renderNotificationSettingsCard() {
+   `;
+ }
+ 
+-// «Печать через PDF»: справки ГИМС и водительская на пробу. Выключить — справка снова
+-// печатается, как раньше (печатным агентом или в Excel), без новой версии программы.
++// «Печать через PDF»: справки ГИМС и водительская на пробу, остальные документы Word и Excel.
++// Выключить — документ снова печатается, как раньше (печатным агентом, в Word или Excel), без новой
++// версии программы.
+ function renderPrintSettingsCard() {
+   const settings = data.printSettings;
+   const checked = (key) => (settings?.[key] ? "checked" : "");
+@@ -3690,8 +3691,8 @@ function renderPrintSettingsCard() {
+     <section class="mini-card" id="printSettingsCard">
+       <h3>Печать через PDF</h3>
+       <div class="note">
+-        Договор всегда печатается через PDF. Справки ниже — на пробу: включенная справка открывается
+-        PDF-ом в браузере и сразу уходит в печать, выключенная печатается, как раньше.
++        Договор всегда печатается через PDF. Включенный документ открывается PDF-ом поверх программы,
++        в этой же вкладке, и сразу уходит в печать; выключенный печатается, как раньше.
+       </div>
+       <form class="field-grid cols-2" id="printSettingsForm">
+         <label class="field">
+@@ -3702,6 +3703,10 @@ function renderPrintSettingsCard() {
+           <span>Водительская справка (обе стороны) через PDF</span>
+           <input name="pdf_driver" type="checkbox" ${checked("pdf_driver")} ${settings ? "" : "disabled"} />
+         </label>
++        <label class="field">
++          <span>Остальные документы Word и Excel через PDF</span>
++          <input name="pdf_other" type="checkbox" ${checked("pdf_other")} ${settings ? "" : "disabled"} />
++        </label>
+         <div class="employee-centers__hint field--wide">
+           Первую справку через PDF напечатайте на обычном листе и приложите к бланку: поля должны попасть
+           в свои строки. ${escapeHtml(PDF_BLANK_PRINT_HINT)}
+@@ -4423,15 +4428,25 @@ function getPdfCertificateSettingKey(fileName = "") {
+   return match ? match[0] : "";
+ }
+ 
++// Документы Word и Excel, которые сервер переводит в PDF.
++function isPdfConvertibleDocumentFile(fileName = "") {
++  return isWordDocumentFile(fileName) || isExcelDocumentFile(fileName);
++}
++
+ // Договор печатаем из браузера через PDF. На части ПК Word не открывается по ссылке
+ // ms-word: — договор падал в «Загрузки», и его искали и открывали вручную. PDF собирает
+-// сервер, браузер показывает его и сразу открывает окно печати, как у графика работы.
++// сервер, браузер показывает его поверх программы и сразу открывает окно печати.
+ // Справки ГИМС и водительская — так же, если админ включил им печать через PDF.
++// Остальные документы Word и Excel — тоже (с декабря 2026: в Word и Excel они открывались
++// в новой вкладке, и вкладки копились). Админ выключает это переключателем «Остальные документы».
+ function shouldPrintDocumentAsPdf(documentItem) {
+   const fileName = documentItem?.fileName || documentItem?.file_name || "";
+   if (isWordDocumentFile(fileName) && isContractDocument(documentItem)) return true;
+   const settingKey = getPdfCertificateSettingKey(fileName);
+-  return Boolean(settingKey && data.printSettings?.[settingKey]);
++  if (settingKey) return Boolean(data.printSettings?.[settingKey]);
++  if (!isPdfConvertibleDocumentFile(fileName)) return false;
++  // Настройки не загрузились — остальные документы всё равно идут через PDF (по умолчанию включено).
++  return data.printSettings?.pdf_other !== false;
+ }
+ 
+ function isPdfCertificateDocument(documentItem) {
+@@ -4441,15 +4456,22 @@ function isPdfCertificateDocument(documentItem) {
+ // Справка ложится на готовый бланк: браузер не должен ужимать лист «по размеру страницы».
+ const PDF_BLANK_PRINT_HINT = "В окне печати масштаб — «По умолчанию» (100%), не «По размеру страницы»: иначе поля съедут с бланка.";
+ 
++// Подсказка про масштаб — для документов Excel: это бланки и листы с точной разметкой.
+ function getPdfPrintHint(documentItem) {
+-  return isPdfCertificateDocument(documentItem) ? PDF_BLANK_PRINT_HINT : "";
++  const fileName = documentItem?.fileName || documentItem?.file_name || "";
++  return isPdfCertificateDocument(documentItem) || isExcelDocumentFile(fileName) ? PDF_BLANK_PRINT_HINT : "";
+ }
+ 
+ // Что не открылось PDF-ом и куда открываем вместо него: для сообщения сотруднику.
+ function describePdfFallback(documentItem) {
+-  return isPdfCertificateDocument(documentItem)
+-    ? { what: "справки", fallback: "Открываем справку, как раньше." }
+-    : { what: "договора", fallback: "Открываем договор в Word." };
++  const fileName = documentItem?.fileName || documentItem?.file_name || "";
++  if (isPdfCertificateDocument(documentItem)) {
++    return { what: "справки", fallback: "Открываем справку, как раньше." };
++  }
++  if (isWordDocumentFile(fileName) && isContractDocument(documentItem)) {
++    return { what: "договора", fallback: "Открываем договор в Word." };
++  }
++  return { what: "документа", fallback: "Открываем документ, как раньше." };
+ }
+ 
+ // Настройки печати через PDF читает любой сотрудник. Не загрузились — справки печатаются, как раньше.
+@@ -4463,9 +4485,12 @@ async function loadPrintSettings() {
+   return data.printSettings;
+ }
+ 
+-// Перед печатью справки берем свежие настройки: админ мог выключить PDF на другом ПК.
++// Перед печатью документа берем свежие настройки: админ мог выключить PDF на другом ПК.
++// Договор печатается через PDF всегда, ему настройки не нужны.
+ async function refreshPrintSettingsForDocument(documentItem) {
+-  if (!getPdfCertificateSettingKey(documentItem?.fileName || documentItem?.file_name || "")) return;
++  const fileName = documentItem?.fileName || documentItem?.file_name || "";
++  if (!isPdfConvertibleDocumentFile(fileName)) return;
++  if (isWordDocumentFile(fileName) && isContractDocument(documentItem)) return;
+   await loadPrintSettings();
+ }
+ 
+@@ -4485,40 +4510,6 @@ async function savePrintSettings(payload) {
+   }
+ }
+ 
+-// Сколько живет ссылка на PDF в окне печати: хватает, чтобы напечатать еще раз кнопкой «Печать».
+-const PDF_PRINT_WINDOW_URL_TTL_MS = 30 * 60 * 1000;
+-
+-function renderPdfPrintWindow(targetWindow, { title = "Документ", pdfUrl = "", hint = "" } = {}) {
+-  targetWindow.document.open();
+-  targetWindow.document.write(`<!doctype html>
+-<html lang="ru">
+-<head>
+-  <meta charset="UTF-8" />
+-  <meta name="viewport" content="width=device-width, initial-scale=1" />
+-  <title>${escapeHtml(title)}</title>
+-  <style>
+-    :root { color-scheme: light; font-family: Inter, "Segoe UI", Arial, sans-serif; }
+-    html, body { height: 100%; margin: 0; }
+-    body { display: flex; flex-direction: column; background: #525659; }
+-    header { display: flex; align-items: center; gap: 12px; padding: 8px 16px; background: #fff; color: #17202a; }
+-    header strong { flex: 1; font-size: 15px; }
+-    header small { flex: 2; font-size: 13px; color: #8a4b00; }
+-    header button { min-height: 36px; padding: 0 16px; border: 1px solid #147d64; border-radius: 10px; background: #147d64; color: #fff; font: inherit; font-weight: 600; cursor: pointer; }
+-    iframe { flex: 1; width: 100%; border: 0; }
+-  </style>
+-</head>
+-<body>
+-  <header>
+-    <strong>${escapeHtml(title)}</strong>
+-    ${hint ? `<small>${escapeHtml(hint)}</small>` : ""}
+-    <button type="button" id="pdf-print-button">Печать</button>
+-  </header>
+-  <iframe id="pdf-print-frame" title="${escapeHtml(title)}" src="${escapeHtml(pdfUrl)}"></iframe>
+-</body>
+-</html>`);
+-  targetWindow.document.close();
+-}
+-
+ // PDF поверх программы: рамка на всю страницу с кнопками «Печать» и «Закрыть», печать сразу.
+ function openPdfPrintOverlay(title, objectUrl, hint = "") {
+   document.getElementById("pdfPrintOverlay")?.querySelector("[data-pdf-overlay-close]")?.click();
+@@ -4559,41 +4550,22 @@ function openPdfPrintOverlay(title, objectUrl, hint = "") {
+   return true;
+ }
+ 
+-// Открывает PDF документа в окне и вызывает печать. Окно и ссылка на PDF — из этой же вкладки,
+-// поэтому печать встроенного PDF разрешена. Ошибку отдает наверх: тогда документ откроется, как раньше.
++// Показывает PDF документа поверх программы, в этой же вкладке, и сразу вызывает печать.
++// Вкладку документа, открытую заранее (пока документ собирался), закрываем: PDF ей не нужен,
++// а вкладки «Документ формируется» копились за день десятками. Ошибку отдает наверх: тогда
++// документ откроется, как раньше, в той же вкладке документа.
+ async function openGeneratedDocumentPdfForPrint(documentItem, targetWindow = null) {
+   const fileName = documentItem?.fileName || documentItem?.file_name || "";
+   const objectUrl = await fetchAuthorizedFileObjectUrl(buildGeneratedDocumentPdfUrl(fileName));
+-  const printWindow = targetWindow && !targetWindow.closed ? targetWindow : null;
+-  if (!printWindow) {
+-    // Окна документа нет («ОК + договор»: договор собирается после сохранения, и новое окно
+-    // браузер к этому времени уже блокирует). Показываем PDF поверх программы и печатаем оттуда.
+-    return openPdfPrintOverlay(documentItem?.title || "Договор", objectUrl, getPdfPrintHint(documentItem));
+-  }
+-  renderPdfPrintWindow(printWindow, {
+-    title: documentItem?.title || "Договор",
+-    pdfUrl: objectUrl,
+-    hint: getPdfPrintHint(documentItem),
+-  });
+-  const frame = printWindow.document.getElementById("pdf-print-frame");
+-  const requestPrint = () => {
++  if (targetWindow && !targetWindow.closed) {
+     try {
+-      frame.contentWindow.focus();
+-      frame.contentWindow.print();
++      targetWindow.close();
+     } catch (error) {
+-      console.warn("Не удалось открыть печать PDF во встроенном окне", error);
+-      try {
+-        printWindow.print();
+-      } catch (printError) {
+-        console.warn("Не удалось открыть печать PDF", printError);
+-      }
++      console.warn("Не удалось закрыть вкладку документа", error);
+     }
+-  };
+-  frame.addEventListener("load", () => window.setTimeout(requestPrint, 300), { once: true });
+-  printWindow.document.getElementById("pdf-print-button")?.addEventListener("click", requestPrint);
+-  printWindow.focus?.();
+-  window.setTimeout(() => URL.revokeObjectURL(objectUrl), PDF_PRINT_WINDOW_URL_TTL_MS);
+-  return true;
++    window.focus?.();
++  }
++  return openPdfPrintOverlay(documentItem?.title || "Документ", objectUrl, getPdfPrintHint(documentItem));
+ }
+ 
+ async function openGeneratedDocumentDirectly(documentItem, options = {}) {
+@@ -13480,8 +13452,10 @@ async function openDemoDocument(typeOrId, options = {}) {
+     return;
+   }
+ 
+-  // Договор не скачиваем: он открывается PDF-ом и сразу уходит в печать (ниже).
+-  if (documentItem.downloadUrl && (forceGenerate || autoOpenFile) && !shouldPrintDocumentAsPdf(documentItem)) {
++  // Договор и документы, которые печатаются через PDF, не скачиваем: они открываются PDF-ом
++  // поверх программы и сразу уходят в печать (ниже).
++  const printAsPdf = shouldPrintDocumentAsPdf(documentItem);
++  if (documentItem.downloadUrl && (forceGenerate || autoOpenFile) && !printAsPdf) {
+     try {
+       await downloadGeneratedDocument(documentItem);
+       showToast(`Документ скачивается: ${documentItem.title}`);
+@@ -13491,7 +13465,7 @@ async function openDemoDocument(typeOrId, options = {}) {
+     }
+   }
+ 
+-  if (documentItem.downloadUrl && (autoOpenFile || isContractDocument(documentItem))) {
++  if (documentItem.downloadUrl && (autoOpenFile || isContractDocument(documentItem) || (forceGenerate && printAsPdf))) {
+     try {
+       if (await openGeneratedDocumentInBrowser(documentItem)) {
+         showToast(`Открыт документ: ${documentItem.title}`);
+@@ -15181,7 +15155,7 @@ function bindContentEvents() {
+     if (notificationForm) showNotificationSettingsError(notificationForm, error);
+   });
+ 
+-  // Печать через PDF: переключатели справок ГИМС и водительской.
++  // Печать через PDF: переключатели справок ГИМС, водительской и остальных документов.
+   const printSettingsForm = contentRoot.querySelector("#printSettingsForm");
+   printSettingsForm?.addEventListener("submit", async (event) => {
+     event.preventDefault();
+@@ -15191,6 +15165,7 @@ function bindContentEvents() {
+     const error = await savePrintSettings({
+       pdf_gims: formData.get("pdf_gims") === "on",
+       pdf_driver: formData.get("pdf_driver") === "on",
++      pdf_other: formData.get("pdf_other") === "on",
+     });
+     if (error) {
+       if (submitButton) submitButton.disabled = false;
+diff --git a/frontend/public/demo/index.html b/frontend/public/demo/index.html
+index 57813f8..504bae8 100644
+--- a/frontend/public/demo/index.html
++++ b/frontend/public/demo/index.html
+@@ -100,7 +100,7 @@
+     <script src="./work-status.js?v=20261108-marks-work-status-v1"></script>
+     <script src="./audit-journal.js?v=20261205-set-shift-cycle-day-v1"></script>
+     <script src="./print-agents.js?v=20261205-print-on-this-pc-v1"></script>
+-    <script src="./app.js?v=20261213-contract-speed-v1"></script>
++    <script src="./app.js?v=20261214-all-docs-pdf-v1"></script>
+     <script src="./blanks-page.js?v=20261205-driver-duplicate-v1"></script>
+     <script src="./services-page.js?v=20261030-semd-services-group-v1"></script>
+     <script src="./client-modal.js?v=20261213-contract-speed-v1"></script>
+diff --git a/frontend/tests/contract-pdf-print.test.mjs b/frontend/tests/contract-pdf-print.test.mjs
+index 4bbf25a..f05e5cd 100644
+--- a/frontend/tests/contract-pdf-print.test.mjs
++++ b/frontend/tests/contract-pdf-print.test.mjs
+@@ -40,6 +40,7 @@ function extractConst(name) {
+ 
+ const PDF_HELPERS = [
+   "isExcelDocumentFile",
++  "isPdfConvertibleDocumentFile",
+   "getPdfCertificateSettingKey",
+   "isPdfCertificateDocument",
+   "getPdfPrintHint",
+@@ -56,49 +57,25 @@ const DECLARATIONS = [
+   ...PDF_HELPERS,
+   "buildGeneratedDocumentPdfUrl",
+   "shouldPrintDocumentAsPdf",
+-  "renderPdfPrintWindow",
+   "openGeneratedDocumentPdfForPrint",
+   "openGeneratedDocumentDirectly",
+ ];
+ 
+-function makeElement() {
+-  const listeners = {};
+-  return {
+-    listeners,
+-    contentWindow: { printed: 0, focus() {}, print() { this.printed += 1; } },
+-    addEventListener(type, callback) {
+-      listeners[type] = callback;
+-    },
+-  };
+-}
+-
+-function makePrintWindow() {
+-  const frame = makeElement();
+-  const button = makeElement();
++// Вкладка «Документ формируется», которую программа открыла до сборки документа.
++function makeTargetWindow() {
+   return {
+     closed: false,
+-    html: "",
+-    frame,
+-    button,
+-    focus() {},
+-    print() {},
+-    document: {
+-      open() {},
+-      write(html) {
+-        this.owner.html += html;
+-      },
+-      close() {},
+-      getElementById(id) {
+-        return { "pdf-print-frame": frame, "pdf-print-button": button }[id] || null;
+-      },
++    close() {
++      this.closed = true;
+     },
+   };
+ }
+ 
+-function load({ fetchObjectUrl, openViaTicket, printSettings = { pdf_gims: false, pdf_driver: false } }) {
++function load({ fetchObjectUrl, openViaTicket, printSettings = { pdf_gims: false, pdf_driver: false, pdf_other: false } }) {
+   const timers = [];
+   const revoked = [];
+   const toasts = [];
++  const overlays = [];
+   const settingsRequests = [];
+   const data = { printSettings: null };
+   const fakeWindow = {
+@@ -120,8 +97,8 @@ function load({ fetchObjectUrl, openViaTicket, printSettings = { pdf_gims: false
+     "humanizeApiError",
+     "data",
+     "apiRequest",
++    "openPdfPrintOverlay",
+     `const API_BASE_URL = "https://site/api/v1";
+-const PDF_PRINT_WINDOW_URL_TTL_MS = 1800000;
+ ${PDF_CONSTS}
+ ${DECLARATIONS.map(extractDeclaration).join("\n\n")}
+ return { shouldPrintDocumentAsPdf, openGeneratedDocumentDirectly, buildGeneratedDocumentPdfUrl };`,
+@@ -138,27 +115,41 @@ return { shouldPrintDocumentAsPdf, openGeneratedDocumentDirectly, buildGenerated
+       settingsRequests.push(path);
+       return { ...printSettings };
+     },
++    (title, objectUrl, hint) => {
++      overlays.push({ title, objectUrl, hint });
++      return true;
++    },
+   );
+-  return { api, timers, revoked, toasts, data, settingsRequests };
++  return { api, timers, revoked, toasts, data, settingsRequests, overlays };
+ }
+ 
+ const contract = { title: "Договор на оказание платных медицинских услуг", fileName: "Договор_шаблон_2_7.docx" };
+ 
+-test("договор Word печатается через PDF, справка и Excel — нет", () => {
+-  const { api } = load({ fetchObjectUrl: async () => "", openViaTicket: () => true });
++test("договор Word печатается через PDF, остальные документы — по переключателю «Остальные документы»", () => {
++  const { api, data } = load({ fetchObjectUrl: async () => "", openViaTicket: () => true });
++  const medical = { title: "Справка 086", fileName: "086у_1.docx" };
++  const prof = { title: "Профосмотр", fileName: "проф_1.xls" };
+   assert.equal(api.shouldPrintDocumentAsPdf(contract), true);
+-  assert.equal(api.shouldPrintDocumentAsPdf({ title: "Справка 086", fileName: "086у_1.docx" }), false);
+-  assert.equal(api.shouldPrintDocumentAsPdf({ title: "Профосмотр", fileName: "проф_1.xls" }), false);
++  // Настройки еще не загружены: остальные документы по умолчанию идут через PDF.
++  assert.equal(api.shouldPrintDocumentAsPdf(medical), true);
++  assert.equal(api.shouldPrintDocumentAsPdf(prof), true);
++  data.printSettings = { pdf_gims: true, pdf_driver: false, pdf_other: false };
++  assert.equal(api.shouldPrintDocumentAsPdf(medical), false, "админ выключил — как раньше");
++  assert.equal(api.shouldPrintDocumentAsPdf(prof), false);
++  assert.equal(api.shouldPrintDocumentAsPdf(contract), true, "договор через PDF всегда");
++  data.printSettings = { pdf_gims: false, pdf_driver: false, pdf_other: true };
++  assert.equal(api.shouldPrintDocumentAsPdf(medical), true);
++  assert.equal(api.shouldPrintDocumentAsPdf({ title: "XML", fileName: "семд_1.xml" }), false, "XML в PDF не переводится");
+   assert.equal(
+     api.buildGeneratedDocumentPdfUrl("Договор 1.docx"),
+     "https://site/api/v1/documents/generated/%D0%94%D0%BE%D0%B3%D0%BE%D0%B2%D0%BE%D1%80%201.docx/pdf",
+   );
+ });
+ 
+-test("PDF договора открывается в окне документа и сразу уходит в печать", async () => {
++test("PDF договора открывается поверх программы, а вкладка документа закрывается", async () => {
+   const fetched = [];
+   let wordOpened = false;
+-  const { api, timers } = load({
++  const { api, overlays } = load({
+     fetchObjectUrl: async (url) => {
+       fetched.push(url);
+       return "blob:https://site/pdf-1";
+@@ -168,21 +159,74 @@ test("PDF договора открывается в окне документа
+       return true;
+     },
+   });
+-  const printWindow = makePrintWindow();
+-  printWindow.document.owner = printWindow;
++  const targetWindow = makeTargetWindow();
+ 
+-  assert.equal(await api.openGeneratedDocumentDirectly(contract, { targetWindow: printWindow }), true);
++  assert.equal(await api.openGeneratedDocumentDirectly(contract, { targetWindow }), true);
+   assert.equal(wordOpened, false, "договор не уходит в Word и в «Загрузки»");
+   assert.match(fetched[0], /\/documents\/generated\/.+\/pdf$/);
+-  assert.match(printWindow.html, /<iframe id="pdf-print-frame"[^>]+src="blob:https:\/\/site\/pdf-1"/);
+-  assert.match(printWindow.html, /Печать/);
++  assert.deepEqual(overlays, [{ title: contract.title, objectUrl: "blob:https://site/pdf-1", hint: "" }]);
++  assert.equal(targetWindow.closed, true, "вкладка «Документ формируется» не остается висеть");
++});
+ 
+-  printWindow.frame.listeners.load();
+-  timers.find((timer) => timer.delay === 300).callback();
+-  assert.equal(printWindow.frame.contentWindow.printed, 1);
++test("остальной документ открывается PDF-ом поверх программы, как договор", async () => {
++  let wordOpened = false;
++  const { api, overlays, settingsRequests } = load({
++    fetchObjectUrl: async () => "blob:https://site/pdf-3",
++    openViaTicket: () => {
++      wordOpened = true;
++      return true;
++    },
++    printSettings: { pdf_gims: false, pdf_driver: false, pdf_other: true },
++  });
++  const targetWindow = makeTargetWindow();
++  const medical = { title: "Справка 086", fileName: "086у_1.docx" };
++  assert.equal(await api.openGeneratedDocumentDirectly(medical, { targetWindow }), true);
++  assert.deepEqual(settingsRequests, ["/print-settings"], "свежие настройки перед печатью");
++  assert.equal(wordOpened, false);
++  assert.equal(targetWindow.closed, true);
++  assert.equal(overlays[0].title, "Справка 086");
++  assert.equal(overlays[0].hint, "", "у документа Word подсказки про бланк нет");
+ 
+-  printWindow.button.listeners.click();
+-  assert.equal(printWindow.frame.contentWindow.printed, 2, "кнопка «Печать» печатает еще раз");
++  const prof = { title: "Выписка", fileName: "Выписка из Амб карты (профа)_1.xls" };
++  await api.openGeneratedDocumentDirectly(prof, {});
++  assert.match(overlays[1].hint, /По умолчанию/, "у Excel — подсказка про масштаб");
++});
++
++test("выключенные остальные документы открываются, как раньше, в автозакрывающейся вкладке", async () => {
++  let opened = null;
++  const { api, overlays } = load({
++    fetchObjectUrl: async () => assert.fail("PDF не нужен"),
++    openViaTicket: (url, item, targetWindow) => {
++      opened = { url, targetWindow };
++      return true;
++    },
++    printSettings: { pdf_gims: true, pdf_driver: true, pdf_other: false },
++  });
++  const targetWindow = makeTargetWindow();
++  assert.equal(await api.openGeneratedDocumentDirectly({ title: "086", fileName: "086у_1.docx" }, { targetWindow }), true);
++  assert.equal(overlays.length, 0);
++  assert.equal(opened.targetWindow, targetWindow);
++  // Вкладку Word/Excel закрывает openDocumentFileUrl.
++  assert.match(extractDeclaration("openDocumentFileUrl"), /scheduleDocumentTargetWindowClose\(targetWindow\)/);
++});
++
++test("если PDF документа не собрался, он открывается, как раньше, с причиной", async () => {
++  let opened = false;
++  const { api, toasts } = load({
++    fetchObjectUrl: async () => {
++      throw new Error("LibreOffice не успел собрать PDF");
++    },
++    openViaTicket: () => {
++      opened = true;
++      return true;
++    },
++    printSettings: { pdf_gims: false, pdf_driver: false, pdf_other: true },
++  });
++  const targetWindow = makeTargetWindow();
++  assert.equal(await api.openGeneratedDocumentDirectly({ title: "086", fileName: "086у_1.docx" }, { targetWindow }), true);
++  assert.equal(opened, true);
++  assert.equal(targetWindow.closed, false, "вкладка нужна для Word");
++  assert.match(toasts[0], /PDF документа не открылся: LibreOffice не успел собрать PDF\. Открываем документ, как раньше\./);
+ });
+ 
+ test("если PDF не собрался, договор открывается в Word, как раньше", async () => {
+@@ -196,9 +240,7 @@ test("если PDF не собрался, договор открывается
+       return true;
+     },
+   });
+-  const printWindow = makePrintWindow();
+-  printWindow.document.owner = printWindow;
+-  assert.equal(await api.openGeneratedDocumentDirectly(contract, { targetWindow: printWindow }), true);
++  assert.equal(await api.openGeneratedDocumentDirectly(contract, { targetWindow: makeTargetWindow() }), true);
+   assert.equal(wordOpened, true);
+   assert.match(toasts[0], /PDF договора не открылся: На сервере не установлен LibreOffice/, "сотрудник видит причину");
+ });
+@@ -211,7 +253,7 @@ test("кэш app.js поднят под печать договора в PDF", (
+ 
+ // «ОК + договор» (autoOpenFile) и кнопка «Договор» на странице документов (forceGenerate)
+ // раньше скачивали .docx мимо PDF.
+-function loadOpenDemoDocument(documentItem) {
++function loadOpenDemoDocument(documentItem, printSettings = null) {
+   const calls = [];
+   const openDemoDocument = new Function(
+     "data",
+@@ -227,7 +269,7 @@ ${["isWordDocumentFile", "isContractDocument", "shouldPrintDocumentAsPdf", "esca
+ ${extractDeclaration("openDemoDocument")}
+ return openDemoDocument;`,
+   )(
+-    { documents: [], generatedDocuments: [] },
++    { documents: [], generatedDocuments: [], printSettings },
+     async () => documentItem,
+     (message) => calls.push(`toast:${message}`),
+     (error, fallback) => fallback,
+@@ -251,20 +293,25 @@ for (const option of ["autoOpenFile", "forceGenerate"]) {
+   });
+ }
+ 
+-test("справка с forceGenerate по-прежнему скачивается", async () => {
+-  const { openDemoDocument, calls } = loadOpenDemoDocument({
+-    title: "Медицинская справка",
+-    fileName: "086у_1.docx",
+-    downloadUrl: "https://site/x",
+-  });
++test("справка с forceGenerate открывается PDF-ом, а не скачивается", async () => {
++  const medical = { title: "Медицинская справка", fileName: "086у_1.docx", downloadUrl: "https://site/x" };
++  const { openDemoDocument, calls } = loadOpenDemoDocument(medical);
++  await openDemoDocument("medical", { forceGenerate: true });
++  assert.deepEqual(calls.filter((call) => !call.startsWith("toast:")), ["pdf"]);
++});
++
++test("справка с forceGenerate скачивается, если админ выключил PDF остальных документов", async () => {
++  const medical = { title: "Медицинская справка", fileName: "086у_1.docx", downloadUrl: "https://site/x" };
++  const { openDemoDocument, calls } = loadOpenDemoDocument(medical, { pdf_gims: true, pdf_driver: false, pdf_other: false });
+   await openDemoDocument("medical", { forceGenerate: true });
+   assert.deepEqual(calls.filter((call) => !call.startsWith("toast:")), ["download"]);
+ });
+ 
+-test("без окна документа PDF показывается поверх программы, а не в новом окне", () => {
++test("PDF всегда показывается поверх программы, а не в новом окне", () => {
+   const source = extractDeclaration("openGeneratedDocumentPdfForPrint");
+   assert.match(source, /openPdfPrintOverlay\(/);
+   assert.doesNotMatch(source, /window\.open\(/);
++  assert.doesNotMatch(appSource, /function renderPdfPrintWindow\(/);
+ });
+ 
+ // Справки ГИМС и водительская печатаются через PDF на пробу, по переключателю админа.
+@@ -275,24 +322,28 @@ const tractor = { title: "071у лицевая", fileName: "трактор ли
+ 
+ test("ГИМС и водительская идут через PDF только по своему переключателю", () => {
+   const { api, data } = load({ fetchObjectUrl: async () => "", openViaTicket: () => true });
+-  for (const item of [gims, driverFront, driverBack, tractor]) {
++  for (const item of [gims, driverFront, driverBack]) {
+     assert.equal(api.shouldPrintDocumentAsPdf(item), false, `${item.fileName}: настройки не загружены — как раньше`);
+   }
+-  data.printSettings = { pdf_gims: true, pdf_driver: false };
++  data.printSettings = { pdf_gims: true, pdf_driver: false, pdf_other: false };
+   assert.equal(api.shouldPrintDocumentAsPdf(gims), true);
+   assert.equal(api.shouldPrintDocumentAsPdf(driverFront), false);
+-  data.printSettings = { pdf_gims: false, pdf_driver: true };
++  data.printSettings = { pdf_gims: false, pdf_driver: true, pdf_other: false };
+   assert.equal(api.shouldPrintDocumentAsPdf(gims), false);
+   assert.equal(api.shouldPrintDocumentAsPdf(driverFront), true);
+   assert.equal(api.shouldPrintDocumentAsPdf(driverBack), true);
+-  assert.equal(api.shouldPrintDocumentAsPdf(tractor), false, "тракторная справка не в пробе");
++  assert.equal(api.shouldPrintDocumentAsPdf(tractor), false, "тракторная справка — в «остальных документах»");
++  data.printSettings = { pdf_gims: false, pdf_driver: false, pdf_other: true };
++  assert.equal(api.shouldPrintDocumentAsPdf(tractor), true);
++  assert.equal(api.shouldPrintDocumentAsPdf(gims), false, "у ГИМС свой переключатель");
++  assert.equal(api.shouldPrintDocumentAsPdf(driverFront), false, "у водительской свой переключатель");
+   assert.equal(api.shouldPrintDocumentAsPdf({ title: "ГИМС XML", fileName: "ГИМС (судна)_1.xml" }), false);
+ });
+ 
+-test("перед печатью справки берутся свежие настройки, и PDF печатается с подсказкой про масштаб", async () => {
++test("перед печатью справки берутся свежие настройки, и PDF показывается с подсказкой про масштаб", async () => {
+   const fetched = [];
+   let excelOpened = false;
+-  const { api, timers, settingsRequests } = load({
++  const { api, settingsRequests, overlays } = load({
+     fetchObjectUrl: async (url) => {
+       fetched.push(url);
+       return "blob:https://site/pdf-2";
+@@ -301,18 +352,13 @@ test("перед печатью справки берутся свежие на
+       excelOpened = true;
+       return true;
+     },
+-    printSettings: { pdf_gims: true, pdf_driver: false },
++    printSettings: { pdf_gims: true, pdf_driver: false, pdf_other: false },
+   });
+-  const printWindow = makePrintWindow();
+-  printWindow.document.owner = printWindow;
+-  assert.equal(await api.openGeneratedDocumentDirectly(gims, { targetWindow: printWindow }), true);
++  assert.equal(await api.openGeneratedDocumentDirectly(gims, { targetWindow: makeTargetWindow() }), true);
+   assert.deepEqual(settingsRequests, ["/print-settings"]);
+   assert.equal(excelOpened, false);
+   assert.match(fetched[0], /\/documents\/generated\/.+\.xls\/pdf$/);
+-  assert.match(printWindow.html, /По умолчанию/);
+-  printWindow.frame.listeners.load();
+-  timers.find((timer) => timer.delay === 300).callback();
+-  assert.equal(printWindow.frame.contentWindow.printed, 1);
++  assert.match(overlays[0].hint, /По умолчанию/);
+ });
+ 
+ test("выключенная справка печатается, как раньше", async () => {
+@@ -323,7 +369,7 @@ test("выключенная справка печатается, как ран
+       excelOpened = true;
+       return true;
+     },
+-    printSettings: { pdf_gims: false, pdf_driver: false },
++    printSettings: { pdf_gims: false, pdf_driver: false, pdf_other: true },
+   });
+   assert.equal(await api.openGeneratedDocumentDirectly(driverFront, {}), true);
+   assert.equal(excelOpened, true);
+@@ -351,9 +397,11 @@ test("админ включает и выключает печать справ
+   const card = extractDeclaration("renderPrintSettingsCard");
+   assert.match(card, /name="pdf_gims" type="checkbox"/);
+   assert.match(card, /name="pdf_driver" type="checkbox"/);
++  assert.match(card, /name="pdf_other" type="checkbox"/);
++  assert.match(appSource, /pdf_other: formData\.get\("pdf_other"\) === "on"/);
+   assert.match(appSource, /\$\{renderNotificationSettingsCard\(\)\}\n\s*\$\{renderPrintSettingsCard\(\)\}/);
+   assert.match(extractDeclaration("loadBackendWorkspaceData"), /loadPrintSettings\(\)/);
+-  assert.ok(Number(indexSource.match(/app\.js\?v=(\d{8})-/)[1]) >= 20261213, "токен app.js поднят");
++  assert.ok(Number(indexSource.match(/app\.js\?v=(\d{8})-/)[1]) >= 20261214, "токен app.js поднят");
+ });
+ 
+ test("договор печатается, не сохраняя обращение второй раз и не дожидаясь обновления журнала", () => {
+-- 
+2.43.0
+
