@@ -7,3 +7,15 @@
 `git am /путь/к/0001-blank-pack-names.patch`.
 
 Скриншоты проверки лежат в `screenshots/`.
+
+# Договор: узкий столбец «№» (таблица услуг)
+
+Изменение для `Zent7/vova-medcenter` поверх `main` f727067: тег услуг в
+столбце «№» шаблона договора набран шрифтом 1 пт, сетка таблицы
+исправлена, столбец можно сузить. Номер строки печатается как раньше.
+
+Применить: в чистой копии `vova-medcenter` на f727067 выполнить
+`git am /путь/к/0001-contract-narrow-number-column.patch`.
+
+Скриншоты: `screenshots/contract-template-narrow-no.png` (шаблон),
+`screenshots/contract-filled.png` (готовый договор).
