@@ -1,0 +1,267 @@
+From c922e2259ce14c2b0e3541d6a526680f7ea8c971 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Tue, 15 Dec 2026 11:50:00 +0000
+Subject: [PATCH] =?UTF-8?q?PDF=20=D1=81=D0=BF=D1=80=D0=B0=D0=B2=D0=BE?=
+ =?UTF-8?q?=D0=BA=20=D0=B8=D0=B7=20Excel:=20=D1=81=D1=82=D1=80=D0=BE=D0=BA?=
+ =?UTF-8?q?=D0=B8=20=D0=B8=20=D1=81=D1=82=D0=BE=D0=BB=D0=B1=D1=86=D1=8B=20?=
+ =?UTF-8?q?=D0=BB=D0=BE=D0=B6=D0=B0=D1=82=D1=81=D1=8F,=20=D0=BA=D0=B0?=
+ =?UTF-8?q?=D0=BA=20=D1=83=20Excel?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+PDF лицевой и оборота ВУ выходил на 3,5 % выше, чем печатает Excel
+клиники: к низу бланка поля уезжали на 5 мм вниз, к правому краю
+лицевой — на 2 мм вправо. Excel печатает лист в пикселях экрана:
+высоту строки округляет до пикселя и печатает пиксель как 0,7235 пт,
+ширину столбца — до пикселя знака в 7 пикселей. LibreOffice кладет
+строки ровно по файлу.
+
+- В копии для PDF высоты строк (ROW, DEFAULTROWHEIGHT) и ширины
+  столбцов (COLINFO, STANDARDWIDTH) пересчитываются в сетку Excel;
+  строке ставится «своя высота», чтобы LibreOffice не подбирал ее.
+  Мера строки — XLS_PDF_EXCEL_ROW_PT_PER_PX (0,7235).
+- Кромка принтера по умолчанию 4,5 мм вместо 4,2: с нее начинается
+  лист в PDF, сохраненном Excel клиники.
+- Меры сняты с PDF, который сохранил Excel клиники, по линиям и
+  тексту бланка ВУ: линии сходятся до 0,1 мм, текст до 0,8 мм.
+  Сформированный файл и печать через Excel не меняются.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01M4xgPcKpjR4PJXz3heHtUb
+---
+ AGENTS.md                              |   4 +-
+ backend/app/services/xls_pdf_layout.py | 108 +++++++++++++++++++++++--
+ backend/tests/test_xls_pdf_layout.py   |  41 +++++++++-
+ 3 files changed, 144 insertions(+), 9 deletions(-)
+
+diff --git a/AGENTS.md b/AGENTS.md
+index 24272e4..627b2c5 100644
+--- a/AGENTS.md
++++ b/AGENTS.md
+@@ -182,11 +182,11 @@ Where a workstation has no print agent, a document opens for manual printing (`o
+ - Each slot keeps LibreOffice running (`app/services/office_worker.py`, started with the system `/usr/bin/python3`, which has `uno` from `python3-uno`; `OFFICE_WORKER_PYTHON` names another interpreter, `off` disables it). The contract then takes about 0.2 s instead of 0.5–0.7 s for a fresh LibreOffice. If the worker cannot start, hangs or fails on a document, it is stopped and the document is converted by a one-off `soffice --convert-to` as before, so printing never depends on the worker. `/api/v1/health` reports `pdf_engine` (`libreoffice-worker`, or `libreoffice-per-document: reason`) and `pdf_warm_conversion_ms`, the contract's conversion time on the running LibreOffice measured at startup.
+ - The contract print path does not wait for anything it does not need: «Договор» and «ОК + договор» save the visit once (`visitSynced`), and the journal and blank lists are refreshed in the background (`deferRefresh`) while the PDF is already being built.
+ - Before converting an `.xls`, the temporary copy is prepared to print as Excel does (`app/services/xls_pdf_layout.py`): «fit to page» becomes the fixed scale Excel would choose for the whole print area (LibreOffice drops the empty rows at the bottom and picks a larger scale: 91 % instead of 87 % for ГИМС), and formulas whose cached result is empty become spaces (LibreOffice recalculates the reference to an empty cell and printed «0» at the top of ГИМС and the driver front). Only fixed-length records are patched in the copy; the generated file is untouched.
+-- The copy's left and top margins are raised to the printer's unprintable edge (`XLS_PDF_PRINTER_MARGIN_MM`, default 4.2 mm, `0` turns it off). The ВУ, tractor and ГИМС blanks have a 0 left and 1 mm top margin; Excel cannot print there and lays the sheet from the printer's edge, while a PDF printed from the browser at 100 % starts at the paper edge. In December 2026 the ВУ back from PDF came out 4–5 mm left of the blank's boxes («Не установлено» on the frame line). The fit-to-page scale is frozen first, from the template's own margins, so the raise only moves the sheet. Right and bottom margins stay: a raised right margin pushed the last column of the ВУ front onto a second page. Excel exports to PDF on a machine with a PDF printer have no such edge, so comparing those exports does not show this shift.
++- The copy's left and top margins are raised to the printer's unprintable edge (`XLS_PDF_PRINTER_MARGIN_MM`, default 4.5 mm — where the clinic's Excel starts the sheet in its own PDF export; `0` turns it off). The ВУ, tractor and ГИМС blanks have a 0 left and 1 mm top margin; Excel cannot print there and lays the sheet from the printer's edge, while a PDF printed from the browser at 100 % starts at the paper edge. In December 2026 the ВУ back from PDF came out 4–5 mm left of the blank's boxes («Не установлено» on the frame line). The fit-to-page scale is frozen first, from the template's own margins, so the raise only moves the sheet. Right and bottom margins stay: a raised right margin pushed the last column of the ВУ front onto a second page. Excel exports to PDF on a machine with a PDF printer have no such edge, so comparing those exports does not show this shift.
+ - Every PDF is finished in `app/services/pdf_pages.py` (pypdf): blank pages at the end are dropped — pages with no text and no image, even if they carry lines (the contract is one table two pages high; LibreOffice put the empty paragraph after it, or the tail of the table frame when the client's name wraps, on a third sheet), and the contract (a file in `generated/contracts/`, `fit_to_printer=True`) is shrunk to the page centre so its 4 mm margins become `PDF_CONTRACT_SAFE_MARGIN_MM` (default 6 mm, about 98 %): printed from the browser at 100 % its top line was cut by the printer's unprintable edge. Blanks are never shrunk. If finishing fails, the PDF is served as LibreOffice built it. In December 2026 the clinic's MFP also had «Конверт DL» as its default paper, which Chrome uses for a PDF; that is fixed in the printer's Windows settings, not in the program.
+ - `backend/fontconfig/60-customer-cyr-fonts.conf` maps «Arial Cyr» to Liberation Sans in the image, otherwise LibreOffice lays the blanks out in an unrelated font.
+ - `/api/v1/health` reports `pdf_conversion` (Word) and `pdf_conversion_excel` (Excel) from the startup self-check.
+-- Rows of the PDF match Excel's layout; column widths follow the real font metrics, as Excel's print does. A new blank through PDF must still be checked on plain paper laid over a real blank, with the browser's print scale at 100 %.
++- The copy's rows and columns are laid on Excel's print grid (`snap_grid_to_excel_print`). Excel prints in screen pixels: a row height is rounded to whole pixels (15 twips) and each pixel prints as 0.7235 pt, not 0.75 (`XLS_PDF_EXCEL_ROW_PT_PER_PX`); a column width is rounded to whole pixels of a 7-pixel digit, and each pixel prints as 0.789 pt, which on average equals LibreOffice's own column width. LibreOffice prints rows exactly as stored, so in December 2026 the ВУ front and back from PDF were 3.5 % taller than Excel's: fields drifted down up to 5 mm towards the bottom of the blank and up to 2 mm right towards the right edge. Both factors were measured on the clinic's own Excel PDF export of the ВУ sides; after the change the blank's lines land within 0.1 mm and text within 0.8 mm of Excel's. Every row gets the custom-height flag so LibreOffice does not re-fit it to its font. A new blank through PDF must still be checked on plain paper laid over a real blank, with the browser's print scale at 100 %.
+ 
+ ## Silent Printing (Print Queue)
+ 
+diff --git a/backend/app/services/xls_pdf_layout.py b/backend/app/services/xls_pdf_layout.py
+index 1a2078e..a37c5a3 100644
+--- a/backend/app/services/xls_pdf_layout.py
++++ b/backend/app/services/xls_pdf_layout.py
+@@ -19,12 +19,17 @@
+ в масштабе 100 % от края листа, и в декабре 2026 оборот ВУ из PDF вышел на 4–5 мм левее граф
+ бланка: «Не установлено» легло на линию рамки, прочерки категорий — левее клеток. Поэтому в
+ копии поля, которые меньше кромки, поднимаются до нее (`XLS_PDF_PRINTER_MARGIN_MM`, по
+-умолчанию 4,2 мм — кромка лазерных принтеров HP и большинства других). Поднимаются только
++умолчанию 4,5 мм — с такой кромки лег лист в PDF, сохраненном Excel клиники). Поднимаются только
+ левое и верхнее поле: они и решают, где ляжет бланк. Масштаб «вписать» считается раньше, от
+ полей бланка (ГИМС остается 87 %): подъем поля только сдвигает бланк, а не уменьшает его.
+ 
++4. Сетка строк и столбцов — как у Excel на бумаге (`snap_grid_to_excel_print`). Excel кладет строки
++на 3,5 % ниже, чем записано в файле, и округляет ширину каждого столбца до пикселя. LibreOffice
++печатает строки ровно по файлу: к низу бланка ВУ поля уезжали на 5 мм вниз, к правому краю — на 2 мм.
++
+ Записи меняются только на месте и без смены длины: SETUP (масштаб), WSBOOL (флаг «вписать»),
+-LEFTMARGIN и TOPMARGIN, формула в FORMULA. Файл не пересохраняется, остальные настройки страницы не трогаются.
++LEFTMARGIN и TOPMARGIN, формула в FORMULA, высоты в ROW и DEFAULTROWHEIGHT, ширины в COLINFO
++и STANDARDWIDTH. Файл не пересохраняется, остальные настройки страницы не трогаются.
+ Правится только копия для PDF: сформированный файл и печать через Excel остаются прежними.
+ """
+ 
+@@ -58,15 +63,29 @@ _MARGIN_RECORDS = {0x0026: "left", 0x0027: "right", 0x0028: "top", 0x0029: "bott
+ _WSBOOL_FIT_TO_PAGE = 0x0100
+ _SETUP_PORTRAIT = 0x0002
+ _SETUP_NOT_INITIALIZED = 0x0004
++_RECORD_ROW = 0x0208
++_RECORD_DEFAULTROWHEIGHT = 0x0225
++_RECORD_COLINFO = 0x007D
++_RECORD_STANDARDWIDTH = 0x0099
++_ROW_HEIGHT_MASK = 0x7FFF
++_ROW_CUSTOM_HEIGHT = 0x0040
++# Сетка Excel на бумаге (см. snap_grid_to_excel_print): пиксель экрана — 15 twips, знак шрифта
++# книги Arial Cyr 10 — 7 пикселей, пиксель высоты строки — 0,7235 пт.
++_TWIPS_PER_SCREEN_PIXEL = 15
++_EXCEL_DIGIT_PIXELS = 7
++_EXCEL_ROW_PT_PER_PX = 0.7235
++# Кромка, с которой Excel клиники начинает лист: по PDF, который он сохранил в декабре 2026,
++# 4,5 мм слева и сверху (раньше брали 4,2 мм, и бланк ложился на 0,3 мм левее и выше).
++_DEFAULT_PRINTER_MARGIN_MM = 4.5
+ 
+ 
+ def printer_margin_inches() -> float:
+     """Непечатаемая кромка принтера, до которой Excel доводит меньшие поля (дюймы)."""
+     raw = os.environ.get("XLS_PDF_PRINTER_MARGIN_MM", "").strip().replace(",", ".")
+     try:
+-        millimetres = float(raw) if raw else 4.2
++        millimetres = float(raw) if raw else _DEFAULT_PRINTER_MARGIN_MM
+     except ValueError:
+-        millimetres = 4.2
++        millimetres = _DEFAULT_PRINTER_MARGIN_MM
+     return max(0.0, min(millimetres, 20.0)) / 25.4
+ 
+ 
+@@ -268,14 +287,91 @@ def keep_empty_formula_results(path: Path) -> int:
+ 
+ 
+ def prepare_xls_copy_for_pdf(path: Path) -> None:
+-    """Готовит временную копию бланка к сборке PDF: поля, масштаб и пустые формулы — как у Excel."""
++    """Готовит временную копию бланка к сборке PDF: поля, масштаб, сетка и пустые формулы — как у Excel."""
+     # Масштаб — от полей бланка, как его выверяли (ГИМС 87 %); затем поля до кромки: это только
+-    # сдвиг бланка на листе, как у Excel, на масштаб он не влияет.
++    # сдвиг бланка на листе, как у Excel, на масштаб он не влияет. Сетка строк и столбцов — после
++    # масштаба: Excel выбирает «вписать» по своему окну, а сетку пересчитывает уже при печати.
+     freeze_excel_fit_to_page(path)
+     raise_margins_to_printer(path)
++    snap_grid_to_excel_print(path)
+     keep_empty_formula_results(path)
+ 
+ 
++def excel_row_point_per_pixel() -> float:
++    """Сколько пунктов бумаги Excel отдает пикселю высоты строки при печати."""
++    raw = os.environ.get("XLS_PDF_EXCEL_ROW_PT_PER_PX", "").strip().replace(",", ".")
++    try:
++        value = float(raw) if raw else _EXCEL_ROW_PT_PER_PX
++    except ValueError:
++        value = _EXCEL_ROW_PT_PER_PX
++    return value if 0.5 <= value <= 1.0 else _EXCEL_ROW_PT_PER_PX
++
++
++def _excel_row_twips(twips: int, point_per_pixel: float) -> int:
++    """Высота строки в twips так, как ее кладет на бумагу Excel: целые пиксели по point_per_pixel."""
++    pixels = max(0, int(twips / _TWIPS_PER_SCREEN_PIXEL + 0.5))
++    return max(1, min(_ROW_HEIGHT_MASK, int(pixels * point_per_pixel * 20 + 0.5))) if twips else 0
++
++
++def _excel_column_width(width: int) -> int:
++    """Ширина столбца (1/256 знака), округленная, как у Excel, до целого пикселя знака в 7 пикселей."""
++    pixels = int(width * _EXCEL_DIGIT_PIXELS / 256 + 0.5)
++    return max(0, min(0xFFFF, int(pixels * 256 / _EXCEL_DIGIT_PIXELS + 0.5)))
++
++
++def snap_grid_to_excel_print(path: Path, point_per_pixel: float | None = None) -> int:
++    """Высоты строк и ширины столбцов копии — как у Excel на бумаге. Возвращает число правок.
++
++    Excel печатает лист в пикселях экрана. Ширину столбца он округляет до целого пикселя
++    (знак шрифта книги — 7 пикселей) и печатает пиксель как 0,789 пт: в среднем это ровно ширина
++    LibreOffice, но округление каждого узкого столбца бланка ВУ за полстраницы набегает до 2 мм.
++    Высоту строки он тоже округляет до пикселя, а пиксель строки печатает как 0,7235 пт, а не 0,75:
++    в декабре 2026 PDF лицевой и оборота ВУ из LibreOffice вышел на 3,5 % выше Excel, и к низу
++    бланка поля уезжали на 5 мм вниз (`XLS_PDF_EXCEL_ROW_PT_PER_PX`). Обе меры сняты с PDF, который
++    сохранил Excel клиники, по линиям и тексту бланка ВУ: остаток меньше 0,1 мм.
++    Строке ставится флаг «своя высота», чтобы LibreOffice не подбирал ее по шрифту: Excel высоту
++    из файла не пересчитывает.
++    """
++    point_per_pixel = excel_row_point_per_pixel() if point_per_pixel is None else point_per_pixel
++    original = path.read_bytes()
++    stream, sectors = _new_xls_workbook_stream(original)
++    file_bytes = bytearray(original)
++    changes = 0
++
++    def write(offset: int, fmt: str, value: int) -> None:
++        nonlocal changes
++        if struct.unpack_from(fmt, stream, offset)[0] != value:
++            _write_new_xls_stream_bytes(file_bytes, sectors, offset, struct.pack(fmt, value))
++            changes += 1
++
++    for sheet_offset in _xls_sheet_offsets(stream):
++        offset = sheet_offset
++        while offset + 4 <= len(stream):
++            record_id, length = struct.unpack_from("<HH", stream, offset)
++            payload = offset + 4
++            if payload + length > len(stream):
++                break
++            if record_id == _RECORD_ROW and length >= 16:
++                height = struct.unpack_from("<H", stream, payload + 6)[0]
++                twips = height & _ROW_HEIGHT_MASK
++                write(payload + 6, "<H", (height & ~_ROW_HEIGHT_MASK) | _excel_row_twips(twips, point_per_pixel))
++                options = struct.unpack_from("<H", stream, payload + 12)[0]
++                write(payload + 12, "<H", options | _ROW_CUSTOM_HEIGHT)
++            elif record_id == _RECORD_DEFAULTROWHEIGHT and length >= 4:
++                twips = struct.unpack_from("<H", stream, payload + 2)[0]
++                write(payload + 2, "<H", _excel_row_twips(twips, point_per_pixel))
++            elif record_id == _RECORD_COLINFO and length >= 6:
++                write(payload + 4, "<H", _excel_column_width(struct.unpack_from("<H", stream, payload + 4)[0]))
++            elif record_id == _RECORD_STANDARDWIDTH and length >= 2:
++                write(payload, "<H", _excel_column_width(struct.unpack_from("<H", stream, payload)[0]))
++            elif record_id == _RECORD_EOF:
++                break
++            offset = payload + length
++    if changes:
++        path.write_bytes(bytes(file_bytes))
++    return changes
++
++
+ def freeze_excel_fit_to_page(path: Path) -> list[tuple[str, int]]:
+     """Заменяет в файле «вписать в страницу» масштабом Excel. Возвращает [(лист, масштаб %)]."""
+ 
+diff --git a/backend/tests/test_xls_pdf_layout.py b/backend/tests/test_xls_pdf_layout.py
+index fa1a8fd..35cdf7b 100644
+--- a/backend/tests/test_xls_pdf_layout.py
++++ b/backend/tests/test_xls_pdf_layout.py
+@@ -120,7 +120,7 @@ class XlsPdfLayoutTests(unittest.TestCase):
+         self.addCleanup(lambda: os.environ.pop("XLS_PDF_PRINTER_MARGIN_MM", None) if old is None
+                         else os.environ.__setitem__("XLS_PDF_PRINTER_MARGIN_MM", old))
+         os.environ.pop("XLS_PDF_PRINTER_MARGIN_MM", None)
+-        self.assertAlmostEqual(xls_pdf_layout.printer_margin_inches() * 25.4, 4.2)
++        self.assertAlmostEqual(xls_pdf_layout.printer_margin_inches() * 25.4, 4.5)
+         os.environ["XLS_PDF_PRINTER_MARGIN_MM"] = "5,5"
+         self.assertAlmostEqual(xls_pdf_layout.printer_margin_inches() * 25.4, 5.5)
+         # 0 выключает подъем полей.
+@@ -129,6 +129,45 @@ class XlsPdfLayoutTests(unittest.TestCase):
+         xls_pdf_layout.prepare_xls_copy_for_pdf(path)
+         self.assertEqual(_margins(path)["left"], 0.0)
+ 
++    def test_rows_and_columns_follow_excel_print_grid(self):
++        # Excel клиники кладет строку на бумагу целыми пикселями по 0,7235 пт, а столбец — целыми
++        # пикселями знака в 7 пикселей. LibreOffice печатал по файлу: PDF ВУ выходил на 3,5 % выше,
++        # к низу бланка поля уезжали на 5 мм, к правому краю лицевой — на 2 мм (декабрь 2026).
++        import xlrd
++
++        for name in ("водительская обратн ст.xls", "водительская лицевая.xls", "ГИМС (судна).xls"):
++            with self.subTest(name=name):
++                path = self.copy(name)
++                before = xlrd.open_workbook(str(path), formatting_info=True).sheet_by_index(0)
++                size = path.stat().st_size
++                self.assertGreater(xls_pdf_layout.snap_grid_to_excel_print(path), 0)
++                self.assertEqual(path.stat().st_size, size)
++                after = xlrd.open_workbook(str(path), formatting_info=True).sheet_by_index(0)
++                self.assertEqual(sorted(after.rowinfo_map), sorted(before.rowinfo_map))
++                for row, info in before.rowinfo_map.items():
++                    pixels = int(info.height / 15 + 0.5)
++                    self.assertEqual(after.rowinfo_map[row].height, int(pixels * 0.7235 * 20 + 0.5))
++                    # LibreOffice не подбирает высоту по шрифту: Excel ее из файла не пересчитывает.
++                    self.assertTrue(after.rowinfo_map[row].height_mismatch)
++                    self.assertEqual(after.rowinfo_map[row].hidden, info.hidden)
++                for column, info in before.colinfo_map.items():
++                    width = after.colinfo_map[column].width
++                    pixels = int(info.width * 7 / 256 + 0.5)
++                    self.assertAlmostEqual(width * 7 / 256, pixels, delta=7 / 512)
++                    self.assertEqual(after.colinfo_map[column].hidden, info.hidden)
++
++    def test_row_scale_comes_from_environment(self):
++        old = os.environ.get("XLS_PDF_EXCEL_ROW_PT_PER_PX")
++        self.addCleanup(lambda: os.environ.pop("XLS_PDF_EXCEL_ROW_PT_PER_PX", None) if old is None
++                        else os.environ.__setitem__("XLS_PDF_EXCEL_ROW_PT_PER_PX", old))
++        os.environ.pop("XLS_PDF_EXCEL_ROW_PT_PER_PX", None)
++        self.assertAlmostEqual(xls_pdf_layout.excel_row_point_per_pixel(), 0.7235)
++        os.environ["XLS_PDF_EXCEL_ROW_PT_PER_PX"] = "0,75"
++        self.assertAlmostEqual(xls_pdf_layout.excel_row_point_per_pixel(), 0.75)
++        # Нелепое значение не ломает печать: берется мера Excel клиники.
++        os.environ["XLS_PDF_EXCEL_ROW_PT_PER_PX"] = "3"
++        self.assertAlmostEqual(xls_pdf_layout.excel_row_point_per_pixel(), 0.7235)
++
+     def test_fit_scale_is_counted_from_template_margins(self):
+         # ГИМС выверен на 87 %: подъем полей сдвигает бланк, но не уменьшает его.
+         path = self.copy("ГИМС (судна).xls")
+-- 
+2.43.0
+
