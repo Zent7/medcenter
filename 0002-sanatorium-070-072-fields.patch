@@ -1,0 +1,1138 @@
+From 0bb624f2918229424f899014beeaa99791f72ac2 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 19 Dec 2026 15:36:57 +0000
+Subject: [PATCH] =?UTF-8?q?070/=D1=83=20=D0=B8=20072/=D1=83:=20=D1=83=20?=
+ =?UTF-8?q?=D0=BA=D0=B0=D0=B6=D0=B4=D0=BE=D0=B9=20=D1=81=D1=82=D1=80=D0=BE?=
+ =?UTF-8?q?=D0=BA=D0=B8=20=D0=B1=D0=BB=D0=B0=D0=BD=D0=BA=D0=B0=20=D1=81?=
+ =?UTF-8?q?=D0=B2=D0=BE=D1=91=20=D0=BF=D0=BE=D0=BB=D0=B5=20=D0=BA=D0=B0?=
+ =?UTF-8?q?=D1=80=D1=82=D0=BE=D1=87=D0=BA=D0=B8=20=D0=BF=D1=80=D0=B5=D0=B4?=
+ =?UTF-8?q?=D1=81=D0=B5=D0=B4=D0=B0=D1=82=D0=B5=D0=BB=D1=8F?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+В санаторных бланках не было атрибутов для части строк формы, три
+атрибута стояли не в своих строках и печатались пустыми, а часть полей
+карточки председателя на бумагу не попадала.
+
+- Новые атрибуты 070/у: дата выдачи полиса ОМС, страховая организация,
+  климат и климатические факторы (по две клетки), код меры соцподдержки,
+  документ на соцуслуги, сопутствующие заболевания и причина
+  инвалидности с кодом МКБ, противопоказания, четыре клетки сезонов.
+- Новые атрибуты 072/у: дата выдачи полиса ОМС, страховая организация,
+  коды климата и меры соцподдержки, документ на соцуслуги, ОГРН
+  санатория, период лечения, осложнения, сопутствующие, внешняя причина
+  и причина инвалидности (в направлении и в карте), продолжительность курса.
+- [Код инвалидности]/[Код льготы] → «Код субъекта», [Вид страхования] →
+  «Сопровождение». [Санаторий] в строке диагноза 070/у убран: диагноз
+  направления печатается из поля «Диагноз направления».
+- Печать берёт из карточки ОМС, СНИЛС, телефон, документ на соцуслуги
+  (пустой — паспорт клиента, как раньше), лечащего врача с должностью
+  и председателя. «Паспорт РФ» и «Противопоказания … отсутствуют» —
+  поля с текстом бланка по умолчанию.
+- В карточке добавлены дата выдачи полиса, телефон, наименование
+  документа, внешняя причина, противопоказания; пол и адрес видны.
+- Метки вписаны в общий бланк и в копии центров B и C без пересохранения
+  книг. Проверка «старой метки номера бланка» больше не откладывает
+  070/у, где номер — живое поле.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01M4xgPeEa2qZrH44Q5PcsnV
+---
+ AGENTS.md                                     |   2 +
+ ...0\276\321\200\320\274\320\260\321\202.xls" | Bin 101888 -> 111616 bytes
+ ...0\276\321\200\320\274\320\260\321\202.xls" | Bin 91136 -> 100352 bytes
+ ...0\276\321\200\320\274\320\260\321\202.xls" | Bin 101888 -> 111616 bytes
+ ...0\276\321\200\320\274\320\260\321\202.xls" | Bin 91136 -> 100352 bytes
+ ...0\276\321\200\320\274\320\260\321\202.xls" | Bin 99328 -> 109056 bytes
+ ...0\276\321\200\320\274\320\260\321\202.xls" | Bin 93184 -> 102400 bytes
+ backend/app/services/document_generator.py    | 196 +++++++++---
+ backend/app/services/new_xls_templates.py     |  68 +++-
+ backend/app/services/template_catalog.py      |   8 +
+ backend/tests/test_new_xls_templates.py       |  12 +-
+ .../tests/test_sanatorium_chairman_card.py    | 290 ++++++++++++++++++
+ frontend/public/demo/doctor-exam-modal.js     |  26 +-
+ frontend/public/demo/index.html               |   2 +-
+ 14 files changed, 557 insertions(+), 47 deletions(-)
+ create mode 100644 backend/tests/test_sanatorium_chairman_card.py
+
+diff --git a/AGENTS.md b/AGENTS.md
+index 9ceedb2..0c07040 100644
+--- a/AGENTS.md
++++ b/AGENTS.md
+@@ -161,6 +161,8 @@ A batch's number width is exactly the digits the operator typed (`batch_number_w
+ 
+ **The СЭМД-196 certificate prints from its chairman card.** «СЭМД-196.жен_шаблон.docx» and «СЭМД-196.муж_шаблон.docx» used to carry the past illnesses, the doctors' conclusions with fixed surnames, the studies and «Годна к поступлению» as text. Since December 2026 the chairman card `renderSemd196ChairmanClassic` (form type `semt196`) has a field for each line, and each field `semd196X` prints into its own token `[Semd196X]` (`_semd196_context_overrides`). A field that is absent prints the blank's text (`semd196_default_fields`, mirrored in the card's `SEMD196_*` constants: «здоров/здорова», «Годен/Годна» by sex); a cleared field prints nothing, and empty dates and lab values leave non-breaking spaces to write in by hand. Doctor names print as «Фамилия И.О.»; an empty name falls back to the encounter's doctor. The gynecologist row exists only in the female blank and card. The blank also matches the 086 static doctor replacement (`_replace_certificate_086_static_doctor_names`), so the СЭМД overrides set the `Certificate086*Doctor` keys to the same short names. A centre's own uploaded copy of these blanks is not retired: it keeps its old text until the centre re-downloads and edits the new blank. `test_semd196_chairman_card.py` covers it.
+ 
++**The 070/у and 072/у sanatorium blanks print from their chairman card.** Until December 2026 «СКК 070 новый формат.xls» and «СКК 72 новый формат.xls» had no attribute for the date of the ОМС policy, the insurance organization, the subject, climate and social-support codes, accompaniment, comorbid and disability diagnoses, seasons, the sanatorium's ОГРН, the treatment period and course length, and three cells were mislabeled (`[Код инвалидности]`, `[Код льготы]`, `[Вид страхования]` in the subject-code and accompaniment rows) and always printed empty; card fields such as the insurance organization, the codes, the benefit document and the attending doctor and chairman names never reached paper. Now every such line has its own marker (`SANATORIUM_070_CARD_FIELDS`, `SANATORIUM_072_CARD_FIELDS`, appended to `dynamic_cells`) filled from a field of `renderSanatoriumChairmanClassic`. The card's ОМС, СНИЛС, phone and benefit document win over the client record; an empty benefit document prints the client's passport as before. «Паспорт РФ» and «Противопоказания … отсутствуют» are card fields with the blank's text as default (`SANATORIUM_*_DEFAULT`, mirrored in the card); a cleared field prints nothing. Two-box codes in 070 are right-aligned digits. The 070 cell `[Санаторий]` on the diagnosis caption line is retired (`retired_cells`); 072's «код по МКБ-10» boxes (AN:AO) lie outside the print area, so 072 codes print inside the diagnosis line. Season marks are a lowercase «x»: an uppercase X is clipped in the 15 pt row through PDF. `test_sanatorium_chairman_card.py` covers it.
++
+ **The 342н certificate numbers its ВК protocol.** «Справка_342н_псих_освид.xls» (sheet «Проф2») had the text «Проф2 4993» after «Протокол ВК №», so every certificate carried the same number until December 2026. That cell is now the last legacy field `protocol_number` («Номер протокола»), filled with a sequential number per centre (`_next_sequential_document_number`, as the ЛМК certificate, starting from 1); reprinting the same encounter keeps its number. A centre's own copy that still has «Проф2 NNNN» gets the marker on that cell instead of being retired: at startup `add_protocol_number_to_prof2_copies()` runs before `retire_outdated_template_overrides()` and keeps the previous file as `*.before-protocol-number-<time>`, and an upload on «Шаблоны» is upgraded the same way (`prof2_copy_with_protocol_marker`). The BIFF marker writer behind `scripts/add_legacy_xls_markers.py` lives in `app/services/xls_marker_writer.py`. `test_prof2_protocol_number.py` covers it.
+ 
+ **Generated files** are recorded in `generated_documents` table and stored on disk. Contract templates go into `storage/generated/contracts/`.
+diff --git "a/assets/templates/Centers/center-b/\320\241\320\232\320\232 070 \320\275\320\276\320\262\321\213\320\271 \321\204\320\276\321\200\320\274\320\260\321\202.xls" "b/assets/templates/Centers/center-b/\320\241\320\232\320\232 070 \320\275\320\276\320\262\321\213\320\271 \321\204\320\276\321\200\320\274\320\260\321\202.xls"
+index 903810cf5e43ba83a81756e7896159845e545705..11f4c730680dcdb465d7e293dee2057888d0ddd7 100644
+GIT binary patch
+delta 1531
+zcmZuve@v8h82>!Sm+OSU1394M;Eo>xGH}-^AbMQ<Fl~#{wsHfU>2l<%Eg`!#X2V)r
+z#cXNs=IbA9E!SFYtxaFXt!&JnVPt|?=^wR*_CtY6Db3N8KHrz)BG<nA-1~i=&*%9(
+z&-1>wtIxUXvU5*RzTJCoUh;VW7Y;sRwm8Pitnn6CLGs_s+_3(7>UM8Z7}>_2{XS#k
+zcDJ)Y`Bb5@GOR;l1TWrI+@u;*P~ER0D#YhH6+ncUWxUs`6{?ocHCAWe$MV*JWF!BW
+z%P4;_Jt?RH*0uhV^K%lkHjfPHOqy4%Vr7_>O}6f=&Zf@GQh842#A`g>onx%)%Ce^V
+z5B(?Ov9^vJ)EV8gD6FbE(}SF?k#nw5_wjc*kIvSpmF&iS`t5ykBV-%wZ6f5fM(<Ir
+z6(_V|MHb1Gs+j|7iX)<)qt013t45CB%oh+hbpdh}(hegS4O!8?5A8NaDC%|klvibF
+z<4?75nxB1FsI>$Qjib>#tL@0Z|1+)t62%|cYyJ=o(0tG~Us%oe9-&JBwR8(xV?)Qq
+zII=&*7sdz4_ArGUeohnOy;0TAsa*QAX8cR9BHg4SR`A%UWY4dQuu8vz7QMnLNt(g5
+zar62_`ce_pr2!r3f=;hBc4I?Yc5jW~!fHY3V}hw?1)sbm@Vy*+NXeu(xdL7|%m%;Y
+zn1}t6p0^0MkiuLRS~13d;UJbW@-S*O0|6;CU-!!^i&Nl3CYpF=^*-v`a51j;QQwaC
+zS$%y#LQh{JqkZ#j=Erzc06`1xNkm!Lgr5?ThtbdR$ZspXiAXDdNkm$CnbCQy#(+5(
+zkh%psIofN8pkkm<-gJ0$?|?ny73%a(0eEKT>+y@rJX$PX88^QxmbIx9w!()Z6qvyh
+z@x+=-#O+9(w9^|<hP%zprBW9&OXYx6Wup=fJaNZaU~gN=u3Pb|U06<Cs=2;gs>|HG
+z=En;<(1F6ZxCl?;H(Q)ZMX|ZBT>SK}qW}6k&a8hG{kP%wxPKM>M_FP{luL=daTRyi
+zgsXAODq7|)ku7p9*1bf&cl2bU7A|xqP8ZVbNotXf=P<=G{n~1=5RC}gCOUGXizg$_
+zWm5S^Lb-^_Wr--8+@FakhurdnOD=YJv4h`!wuP6{>o!@!7J26OI$0dMR4IK))lN6?
+zjN@TEfG~m>#w4eUVk1un|8no+T{4f_cmWOA$y^(TWBoySr{=wF64<v}ZaS{?n$x?b
+zTRt<Ne?xklXV?ku*z~J%#-S|U&C|W&Q-}3!lDF35yqzFU61Qh&W`_7YMSM;S6JHRg
+fi7yGwkMKE4oF%>@&JkY|-w>MDxTUdo%iI3|t>bV@
+
+delta 654
+zcmY+BUr5tY6vw~cpSn%cHg$8g|NVu;<t%B`gXCyi%Ghs`BDpZ6m=F=E1!02HqYu?y
+zx;^wzFF^%n4*F5Sd?>4j-h-fr9)i&ITm){N{Tzb#%Y}Q+=bU@axp(20W#N(KeuQiJ
+z9&f{Y03Tirsg%~P71mR>KtoA9KMH@Ylo#tNSXZlFZWwQU9B%0-IEXg^;`UJ@IY8L6
+z#8lQe*vXQI!>TpTBRsE$;(TWBg%53riN=scR_#mhfQls;(bweqO*Fv|mynM&D*z&e
+zy<!!G1>nTE$Yn+bP3Ebw;5Pe;Gq|R{CwQ_kCxxcb2cHp4@}6cbB7zW{TV=1uX;Y;E
+zdiY6M2bpBR&<EMA@tZN9;!nCxp$i%=?Uc%=rR9}0ovi`k{u<38he`E2&7h=(B`vd4
+zs$Zv9Wpp;F3pzuMMQJyT{TNqyofEsd%qe2%hNhU|A?3)h-Z-4$b8XUzC~TP8)--0Y
+z+kAm2?C8faGq+iy95QT`w$*66(Bnd>S%h{7slIR&Zt?e;S)F3-!41)j%8$^mmPe%S
+z;yFI9v(DOqt6EI;jMD9%!yTN(u(@yHH0I<3$MDd&ILap{lq1X+Pwz7HdYPZK`f{aG
+tQD0W*+d7rx)Kc|r)^<5RvGHJuf3?2L>faJ)Sx`4$a=!VUv?Mc_>pwZ*q?G^w
+
+diff --git "a/assets/templates/Centers/center-b/\320\241\320\232\320\232 72 \320\275\320\276\320\262\321\213\320\271 \321\204\320\276\321\200\320\274\320\260\321\202.xls" "b/assets/templates/Centers/center-b/\320\241\320\232\320\232 72 \320\275\320\276\320\262\321\213\320\271 \321\204\320\276\321\200\320\274\320\260\321\202.xls"
+index c7e30074bbe51da3a509979d653e53f626ae513d..60457f8eadf7edd1ab75c006754a4a560e22ceae 100644
+GIT binary patch
+delta 1552
+zcmaKrUu;uV9LImZ-qSUVmHwl)yY04)b!6@0))qzv+q$x4e}VxdW=J*=L|hC!(3#AT
+zxx~!}K~&th+JloUXfhI`5yqXAA<jt*;mrphG&~p+On5Vk#y}QF{hi-#lWB-)zPaa|
+z@8|dD{O;}8UHjNX$wUGdCzB!jcK~pEcHdyPrU%fx*`2Afe?dnV&BDva#<f=P89PS9
+zM(DV^q*8=MwJ<+9eGQFE_Z+Sckr4^eCDI~A&%H+bNWi#1({E-+52BHsvKvQE1c|=G
+zn=)Orh-T4BWQQ=vr+z}?(TO<Ob8Oe@lxC}lK&xn?w9n9LC!KVQc0S+Ar`yc2U*@@X
+zFil2=E2qUa3TzT>l)XuH_dO;2+)<YnJ47edQ%(n^Yop4=q@7|Xb<-)fP)xA}hu<e6
+zqJo(O#i%~hB4hkIbBJzqoV$!vaUadxQv_OQ*TV&x#a<4iWD87g`hQa0ir8C<br_MM
+zjV@JCT`57sq`YS4$2=O-_tqJ24(U%YO|D{Oha*ogudJH4f3EYa-uvH)XSnKmH3Buf
+zwqmvHsLrn~J6uV<E#kUXxT7rr4uCN>q|=d_EWOr=*BWSZ6}19<Y79OwHeCDzV7n7w
+z4iWZ+&4&;6JH6Ly5q@hz(0dRL_95(l!94ueQaNsx&$_TS;DHq=g{Qy^1MoI|ZVQm2
+zolh=#aEtuRg|BKl1alq?1lBVdgfb$}GMR=TICCM~E>F6#7vGUL+}MS2`PhxIfRAw<
+zHo|Urm+=PB!7mqG81vV$83H8J&t@D#RHa(FDzU_h4N>d>yl2IRDE6EOTeLWY|4W9M
+zJZF*NRkBgmc(DWDmxErsj}vm258E*(&-yUw9ECv`E&lR%eOTkDE`=D_sGr@Sad$Bg
+zRDP0^?jg@kH*J?cG@)B|h42i`rGCv^>Ul2bnI;FEGUG<STnVAuuO?hiv!eIM{$|>h
+zE5BL|t|Z?U#uQ>yW-G8J;O63u;3512#-q>(Ug@sHS~*{VDJ=>KH2{lDF!`ZHCRWMk
+z2}-Vkk__c6C|OK5TgmBCYseIn(jrq9nSZ(pZFc-!CZZVdsmV>#1P7rX&aeLR{Zaf=
+z@J+ip!v!ltcd^#%F+9M25BnckeoxWIxaIe<KV|v7#STu#@o&u@hCZ<69P~Ms@tpd=
+z3D3dD413AjkiXP`QVT58zu<taAC5sB-hwPWRikI*o)nhjsr)M`JXv}<jgj0@d}JFx
+zESHbs2ws)LFX0;{Hz*sp^UH^D#3rU`El(Z6u(+&N7iiV@C9STI9v2FQS$bY0nWQ<=
+iSETEtJW2WU^t?&>nskfw4QYY&ElK%GD@v0uKKuupkZ+3s
+
+delta 651
+zcmZ9J-%FEG7{{OQ`??vq(X`N}BY*Y7Iit-jUEXZ2HQPm*^@d}?NSV8BL_x%$wQ87n
+zp$0w?QFJ48Qw^a5UWhkBS6$U#&{bUp-bj>h&-+?Z<Kdk1oX>N9d^o4P;4FV|EClgx
+zG1TFBLqu<D6NQxS-=fvERJ_yiT+riHb0&XZH))B-n(#z@Yl7i!*#ziOGbqpl3I{<a
+z&!|gYeD}iO(J+qjz%_VyK8$7Epu_wsf;J0{@W(iuyc9tKdHx*1IVrdEL=uxccN#94
+zby$nLt;H?Y{-Xzc1iC=2VzN#K`RdAC8IrSRcykC}(9W-i5knt;9Y)AqAS+6CUr;Ba
+z=xuZu<R^_^<}k_|aU9~c7-sb#1@;VEc{UDD<2v<GK*Xma=vCqzg`T8Sdv|y7^#r1V
+zg8w5YZznJ)JXFu;&f0vijw@dhngcoROr!0fWxMN}wKJKibQ)U?;&Yr*)NJ{5bMYc_
+zHW~X%#Ky_{#*wk{`G2u`HjbaV-cMJ#X28oC11|OH3g-3DhMOp(WhqbnRHdSfRf&>h
+zMR~NWM2U__49H{Lq{}p|7AJ9Izbf~@kCkb3y?=;XTEmWMntZ1U-){C)GPlKk{b@V3
+esTh_k*w!*5{G)=qc)_<H;GSzm{**jcNAw#2B)3HX
+
+diff --git "a/assets/templates/Centers/center-c/\320\241\320\232\320\232 070 \320\275\320\276\320\262\321\213\320\271 \321\204\320\276\321\200\320\274\320\260\321\202.xls" "b/assets/templates/Centers/center-c/\320\241\320\232\320\232 070 \320\275\320\276\320\262\321\213\320\271 \321\204\320\276\321\200\320\274\320\260\321\202.xls"
+index 74bdad69b0ea292d5560e3120fd78ee1a59d189a..05a41993fe18d8e00099b3fbfc2d02028449591b 100644
+GIT binary patch
+delta 1489
+zcmZuvZERCz6h5bWSIbCCSJn>h?$)~%T(_)pEo?>B)qNnCxd0}J*&rg3OkzxA6B|M>
+zoBBhu%s9M>mmf<=3^9Ji2zS~T%`*9LbK=H89e<1g9Zr}E2-D2qeBQgRPGe4<zVA8b
+zInO!gz3uFEc1}8bbpGbh-38g>M0DZUgJzTCLaBA7$yJp7CnD3<?@vs1WyL9A^c+@=
+z9ecgbBB6?6VdYxK+0ZZD5vmupLKpXmgoxtYEHp|WvKsdqu~x)zZm`;VKjK$k&o&BA
+zxQy_#o-AEx*7d&A3uCNXkB$z?h+7fWsEnhs-sX+T=;8%YFwe^vE5^<P`Nrn<JnKf^
+z@qb19*6z_`G9r7H#6=}$dH}Q4Va^TWUi_|s$!L{Whi=%X&)#QQ0@+%7n*?%_BloD3
+zj8jsuJP*lrq5%WS6h@>Pj5;sfAnGuF10EnP>LTK6#M{ZxlTj<#`>x%_h$a=MDio0`
+zg+GzP?jZWE6&nEv8lNT$td@Zf|3Bl>C{z5Nz2<jG4dVT__>xMzdjcvN#h@0qE)Je#
+zW8iR(8mG6i?O}>B{5&U$d!4A6XSw8O&HX1`jdZ<8So(>x99USFK$U!gCb_~8XU)=#
+zarxF&kIGE<xQVuUnA#L;bb6aRu)m6FWIdDm5YyySOz%I(<a<6<E%>Iw<)$9wvVx^_
+zn{r5@JZh$k`1AGCUGV(yn$4aNuQXo>a%XW4spO-2*c@L4zlAQP`6~HMkH!yoe2;*X
+zD}=yy`XTKV5mOT_&v<$C2u)->KfKFnFK9EBj3=2tW<1H9gf~v>sUNF8=^$#PZL|qv
+zHNq0+kj5()9fbQ5C8#_#t??@kzZ^)j=lu!Aaz738Vz*NBgAl8H#XJ|{jeIqwtl(7+
+zo=P>|$rH>0QxCI0f04aV1vGZk&vt#7Drm8}CCtmsoncl>z3>a^G22?Hm5S39CG<G`
+zVpsUU2$|hs4n_hLAqQ>wkIglSpvfNkHQgkFCIev(nG<2w>?I;pf)}`!mW)8sQ^vda
+zdTMVOf9vS*QH)&Fma%qn+mpn|Lr>EUl*yNf(Gseos4XHrFSWyR(>WiQzh#(9!Cam3
+z0?6IWc=^b!$*3%&eG2WvH=b*ufO^YLu0V?dvu70-rp7AxXjY}uD?i*Ox}V~t(=bh8
+zx+Lv@wc;Q3CLKj)tBw6sO9v5aq2biqI=@r(#vayQ>*hZk<6Y)VHy_~7%x7Na4(A9u
+zkvBE-B9AzPg}ZsCi&gQlyiMWOd=j@)z-i#G+1c4aoI}9pz%cLya0d7ikoi%ZXMr)`
+U9B>}^3iuk3d5PN+hjtzL8`p_w^#A|>
+
+delta 716
+zcmY*WT}YE*6n>u1ZTT~Gzm_^bXAp&LF-sasMM|4ZhRd=f7osE^L>H;$g#@h#f-Wj=
+ze7lgSE<%vB+Qk<HLZk)JT^B*nMR%sV42oc`v(F*;J$&$<=Q;0r&N**p&6b(7JqmGk
+zrmfNX0l>=ZeihfKW!K~7x-}=v&+MNox%*`WtgDxe+%V>S9H_2)<{*}IV*C(sJVscP
+zL^^4>TKT)dI)Daf${C?s`6INbClS_IFG8T+$JnAqisZEjGga;I!G&(Yka9*jm{=9Z
+zJSx!yFOv9JigXZh)JwE1nhp<!1zt0=+0+_JTJyH{4W}@rzDC(mk&^loI02vG?cqah
+z*D^xz!?V>)C`yM~i_ybRDj#D{m2Q^uVJ~#m-%GDC)=P(0_1&Z|U_b2YcAOo?+c=-o
+z+lc@)T;2&a)5m)Cw2zf)zK@=WE=f(LloV1(@4x|bj-WZmLDQuZK`DA>CsbQPc6Tx%
+zyE~hpzhYTN4N8~8>Ry7Q3>d!>{Gp{i2%{Y1+nB&4YD|YPYSD$mrh{Fw9I}+6>ME&j
+zQICj9%_eG{D8-iuW4G|_=B-wV_Tai;QaMMs&$xSzb7d{lwZK)a8>ewhHv1VlF`U9B
+zK?*~-i94!mkZwLU&JS|o=xmS+FCNf88=%FoyyA*x*(?+a>dPDYwoW-YRTsH@>EE0g
+d-I!hEUo9}E{w;EvS#@KHx9snvD;dN5{sTL;u<-x@
+
+diff --git "a/assets/templates/Centers/center-c/\320\241\320\232\320\232 72 \320\275\320\276\320\262\321\213\320\271 \321\204\320\276\321\200\320\274\320\260\321\202.xls" "b/assets/templates/Centers/center-c/\320\241\320\232\320\232 72 \320\275\320\276\320\262\321\213\320\271 \321\204\320\276\321\200\320\274\320\260\321\202.xls"
+index 6bb9a31f58ad43f5fd8aa88e1a02ab4bb28fd6fb..e97c64d3bede1b51d481ea91187b8d8dc8fe1f3d 100644
+GIT binary patch
+delta 1552
+zcmaKrZD^ZS6vxj=ZW`7#&D&zqByAII=bA#BWNS&+HceZW4#qahsEpQW-L%LiHWe$S
+zM9jvR^F7_8y<3&)1|5RKy*$&nI_n%V{U)e5*#{X6)K4-LaTI1e_vDF07!v+G_ul{S
+zyxj9V$$f3f<*V{hyfPOHSiS&&tLKL&(&mI0_2qP`(Q<~4-qDLs96D(30k^g}8`J{(
+z9aRk?D8fQN`QioC-n(J74~UeAiY+23;`H39_04*<TT7#QCi^gInFWhBe!xfcHQv<t
+zMYl+Z9wG;XesJMBYIhDq$iB#Sv!Bvz5+Udj9h7z(t@`OCE&BL;6Q6eKxt}g^ZC{d%
+z6jx4)P73T0y_CH}b@wGD{J^>)DK?8is;8U*O4m!3%Si`CKXo%GHd0Kv1*^v`LZY6T
+zD8;BglOm<vT-rl7+Rt5v8o7@I_Y{I|+6{4mgxJY}lx&5``~RO*w<7kkVy#+eYMosb
+zR9A}9Fe$H|`mTW5;*B-hp(+18Or5J}nd#6y%(Er)>W>?orF;K3@e)^Et45%P*ITZZ
+z$@=-VWu_abw=1}&2d<fK1CD`~oAT3<nk>E6{Bv!zIfv#VoYD^eqSY?{4$x%-_!bd{
+zgSzL}hitCzn-NT%2#Fzt*%5?iAJL!x^L8DsmrvWV+3SS6P!0Ei3&!9j`rK9^PCK`(
+zb>T+&l^vfk`@ttOcJzAJGU|gGLSJSy2|lpNPyoB+WEWOR&4B~>iu}QWTg(yg%UmNq
+z=yh|LAJ)Nkc$LH2zz-gI(~d22(upoY12SL#FB%|p3|=$P0HJ4`*iBThk_s~Qx<Lg?
+zRJ-hVQ44R#!!EpqdHJLp`*2>q@5Y!d3loqn{|Z05@d0bN8d|_aeQgIbci94hO3!i9
+z9pqWm<$C3$18Yh*+!w&3G?CWIiL~-Wj&TrKG?8%!dSoDo4v!jcD@}=B9sBEPSEu|i
+z=PQf_F^=XYXjcitUI%y44o(VqlLN>Cm&`@5SzfQlIHA!>G|K2(1{y7+yBZjcRiZIQ
+z=M6MgM!zYc@k%t#s5H>HfflwkqRE24$sJATb*oV>(nu#@6podCg_$P&L-3u`oZ+~U
+zAzdzZq6K%eKg9kC!yhX9jS<7&%Kn1kZv|I@Mi3U3AdG-%zMa0t8XnaM*kBjD&76z8
+z+QLd3O0##B{sp^DqwqLH;0R>ssd_vrpNeB0&J>Qsak%<)5<~NQ@s8=;N9F2XoW*l;
+zdLO<}^$BGIM`3jj&YHv`t>w%(2E}Q$I!>#R4{3Fl^mnmXJWtOHB%O4T^bzS}Qh}uW
+bOY~eOeM-7a`i!(f`kbVErMpUVkNx!zzG-z*
+
+delta 614
+zcmXw$OK1~O6o$_~lWBZpAhi%pTWoB7G*vK@jG+dkX`6?s)EYa|l7Q0E#GSN7MI>Mv
+zOVC|?(Bncx5JFeBrQnE*;?k8{-Dlxe%|=8!-kFK~+<VUd9WMO$-s)OM^^>v|!PXP4
+zM|n#`o7?$vM$Wcq=R+phr@R#C@s3rht;iNV<<dbsGxzymsE3*Wz3Bwy`a$^!=+b%f
+zRuJEVF!)9cCwQU=KUd;7&Yxpg7Iaic(549v716<4I>xZTEgfmupl-$}W_aTqe8Tl`
+zK8=`jTJ0s!Bn3o{T{2jUBg|Kd@Y%yMO5BX2xxd?)>eR<8<LI(SA>|9DXpp_b(9|;7
+zsyKVuOb=tgs~8j}iGQR-(yERKe;vUiQRb3v$N)Ez@OyV@kWSMPUeYn(#5R8>5rv$h
+zvv$NRuZ|%qT*P&OamQ({+i+dfab_X~Nx^l#ki+3FJB^#C;B>;7H*;ut)+gbSGt|jT
+zX`JHcmoe**?0<4{s!cAoiTQpCe`I-xuJJJgK}?(9ropoIQ6-v{3ba5&RHsEz>p~UL
+zEsA$22vz8)&>3;VWx7i9=H?9Y2h7*~2%|BN(7RRKmOOiwW%0c_dfo1Y=v15iZLhuU
+exe=__@JqUz;NLae$1A?`5D$C}@g?N9H==)80Ia<L
+
+diff --git "a/assets/templates/Templates/\320\241\320\232\320\232 070 \320\275\320\276\320\262\321\213\320\271 \321\204\320\276\321\200\320\274\320\260\321\202.xls" "b/assets/templates/Templates/\320\241\320\232\320\232 070 \320\275\320\276\320\262\321\213\320\271 \321\204\320\276\321\200\320\274\320\260\321\202.xls"
+index 3260b5a07a363e6752f43fc3a603038581b0195a..41df534c65812342b52c3b9afab1896383441dfa 100644
+GIT binary patch
+delta 1598
+zcmZ`%ZERCz6h5cCon>>Q>(*Q8+TDA>W<XXq#!Bnjb+lE`AtNLPBN%ash$i?0XUQ~>
+z4e$phCPJEcfAB{VSb!LHUbXna6emvbYlw;bojSjO!BEi5z<l1frP)l(o2U0Z=RD^*
+zA8-5jmi2#Ewy&Ab?q6Ex{FaE$4X(Sm#<6&j-O+V5===ws>-O@kH(xAIkY-#V-bl5%
+z)jc6+y$A@?Hb-pE?K|NNnIbJ#h-PuGNQxGG*9wD@@GQf<UBpBb-<9^z#CwXKOAfo{
+zr9?(76`dj?+K}9A?;0KX|KQ|6Az0xTamXbgmqx}pl`+dXIZ$xs;@L*~h0(VPn(=Jd
+zzBVveDv*0S>#puVv#mH0G`bvJ#4yi0iZb6sr~_^}O%g##l5<2rImx-v1453yxE8@S
+z%#l#xG=^?RX9lI<UkQH--Da?ag0hQ<)e3X1&$ZaY6R)XSW}#LFOGp7NNazyx%UTc$
+z2*0RC%@c}RsiUQsSOuVtof$r>+)cCG$dY0C3UXDgxF?lzY=+(&g)wDf5=CQbOu3IX
+zq~Wpb4<}A3N{xv=q6oAjI|?FJe`^Qj^$9xaR1?i)wICy<8Z7S0C3iJTC=N<mBuhe)
+z;GL-<JC+-N;1<O-XPTyR(d!qgo@S=ID~S$QF>UkP#$W3zwasCsgK?(ItC>D{f@x1L
+z(|B+GCBfUPolD414r`mnUaMbYVHq0V?yI32RE|I`ZJ;sy%ZKPLSY9iv@lms!0_34I
+zPJtExZ6p0qqy<15)A*sjAK{QHLGscg^i$EQC#E&fD#YrMx{1b1mKWB~MN3!Ax{@WC
+zzmzP={1w*sbPpZEyjvYaowT01&{ii-(mLSd(A*s`_fnFU<WKwfWrtTbWT<|BL$Vyp
+zK)>C7&hYQnVLz|p3;9caZgTL&d@#u49M-6j9Q62q&RjKGBh)t2C8e|oyb8<Ixz1|V
+z*<~ek_B6QR3>H(j&=xX_X$$B{nowyTFcw;ybk<q3`gHdC3esUnKSh^|(qTv+)Y)gf
+zDW&lvtm8TxYMd}Fz%H&7)xuC4)4981QaRGpgx6hXaL9VhV3FT$@G(c9hoa=7XG*7s
+zDpg}qs-kD<Dl+AsqBM_Ev`pzp%S}Bv)y0?x%s)!Z8ZcW+mWJ4$CCi6cq@;2OW&M<;
+z`9&E&sMl2RPL!y#219J-k1XU@=iFB2me1N{t!-eR?+6{D`{+T1URpsr@Xy>pXYxB6
+z_<UsGQ8r%L&3`+N?XsqJ^YeVt%I@L5veOVIcYbOozwZ#Q<8B@A=YV)u-p=Fp@DOev
+x0UrZ5r>Cbs!FL$=6gUNZ28;lo12TRF-!FhKfv<qCfp36OK*l9*NbK*n{{=rXeOUki
+
+delta 683
+zcmY*W-%FEW6n>u1HZ`<O-BjE!iv+QTMy`=<HO(yxrc8Fz5=;u$g%ISF7)3+6sGHK8
+z-u{3!f*=TMUl*~us_3eVpg{z65k&2(s|wuL*|!z;KD;mIoadbP{K~zv=5AQmNBCmn
+zfXh+>@cdDt64z$6&12I)JeG=BK5rgcs@`le@J&@+{I36UGuhsKtC?7H5|aajJwlWd
+z#MrEUZiuTLmL&S1sZU4P({&n&ZAd|&)+5}fPKKDZjlzviObE_k4s&&;E6l-}my&r4
+zJK=#-m{$$W3nDI`10~_SaA02GG(CML=W1}if82Xa%Fl%`54SE#qDwdmxBfNE+gfu8
+zBj|^tmUci5hiFw#BJAU9^)|v2^y$6h9M<?jpE}MjbdF&^G@Sn*>THxAbur2obv4S)
+z4zD<Q8ZK$1aX}TM^hvB=Vz-Y%WMz-hseCcXYd*VU+}m1`!u{BTd6kNBfqwm2j32eM
+z13|P%@qe+540f4)2VuiF4w`+piI*MAf{e_yHoqXcgdG)@npL!JVe0lCu?NhkA+h&j
+zMUYYUI6eBzDdw93SsSpVO<)QknbR9oB;jgpO<0sQUcs6$N%LMtMD*Hn@9KloEC*E1
+z&j*F;>@ODhSldxG3`0G=Pj_7^i_~7TZ8dInW5KwS=TFT@so!~K`B1Ig<F&S;lqda|
+F=MU|qsrUc@
+
+diff --git "a/assets/templates/Templates/\320\241\320\232\320\232 72 \320\275\320\276\320\262\321\213\320\271 \321\204\320\276\321\200\320\274\320\260\321\202.xls" "b/assets/templates/Templates/\320\241\320\232\320\232 72 \320\275\320\276\320\262\321\213\320\271 \321\204\320\276\321\200\320\274\320\260\321\202.xls"
+index 9e0edd9537175f8a2c3e4b3d0ef30d99e8e3cb80..56d76572899038e367bcdb49b7ade39f19233ebd 100644
+GIT binary patch
+delta 1550
+zcmaKqe`s4(6vxj=Zkn!J+O#!&$xB>cmMybMZIjGMYSJ`qSu#;tC)Pi@AP8NRT4g%K
+zB9j&hI_s}=PkX1EGWN$RqT+npqSiKbt{W&05&sy|KLr0Mh!hbN8LRc&o0k$4<Z^O<
+zd_VVl&bcpB*KAX#Y6=m&G#mBWRsi7g+5OkD)^A(TXwQXOZST|3N#nri(v&p?&3ezI
+zPk&+DY1__x%x~blf%>76y`hg~ScL6mX%?e-P>(*T7=h^vsAnc^`r4UV{rktA#@vS&
+zQ7=5l#Nk$zC0T-{i0&hsuZ2)6>5(Tw#>jW)Hm~|qEKctCFb#UiKg)XP_YNB3^iFmc
+zOVIuEvJ53nVn!B`CP^UOlq62Titw}VP7~ixS%uI?j@^{M;@i)9siuCmr{b6?*j>#`
+zW4B5qLRY9*a?cpr^c7iOYpbjxAuG}#NxPhxbWmKP#3c#({~x552wfz!VE2nEMETuS
+zP9n8vEkf^`G<?$wvR{4eu<H1?L{A|e{l{mt|43)c(v=@>Ybdu~Z8<NqZ`sUFS-ufp
+zrN*?|Zdm4*aZ3s=TYm#Q0Q#?oRXVy<_PjaKL7R`zx&fzk->P1J|L*`@4uCO4*zYqw
+zSbfmZ)P6g{pDBd)0fei0gqcyp^~b$_YY<xavIhf7BdkLmv_KQ&;YIr6EkTTS&HSVr
+z_wa=ld<s?Gp`b_EDnU1FBXCB7X>fysYiUgKX$7<R68}oUy%^$7H?}Fwl2_pt7=V{0
+z-vKJPxTay4A9SPB8UpX!F5GRBULy1Gib;BjJmtnDLB1-;C!tqO$XA9sdEA42_!^(^
+z;Llj#c@=vsu?GIOiV?>V7=<I1QM|5V!0xYuHn31x17MX!wgIEmv(j~dG#l4?FvkaX
+zV1c^-X~$;wVcGpL391mL?(b93#Tx?XbctsS(~IOmmwJ$P9-;e-cLy+m)}7EPp4`s|
+zRjg_3ghoPNmnbRFB+ypAvJ(?TMykk&B;PQ}NQLa(CCO+N8I|OmNk%K=VwsFpkugbf
+zlZ=^Uu`7tRw(y!0VBB&Of;bF^XbeL=jF`{(4$Y%<a;!Xx<6*ShWbavNdEB(jR+68H
+z;6qZ+N&QVz&sB7P)YSJ${Vh}9S1D;eia~}xel?C>Wt;q5L*Rf1;DjWbU<m4qzr?X*
+zRfg+D-NRIC2%e|9M`Vph`EnO}aH4p<3)kz;WKo+N!@n%0NBE5~d=}5~rys+~n$O7%
+zoW&alamK<<)0!WB6n*SHv3i$QLm$)1p!j=ZW8*x{7buDppHO^C@fpPeh0qsiUZN;b
+VEK__zagpLn3ZaWw7cu+r>OYXoZY2N!
+
+delta 657
+zcmZ9KO=uHA6vy9xx0_&WLfS$bo1h61F{!jkFKX7bq-f&TA<9}M0i`NY#6uMXk$^c!
+zsa3=;@<4(VQ4w!7;vR(P!J`K~*_%oa-aUz!#y7jAXn4%bd%yYMH^bBxJ+)=yZVIpO
+zrNhQ6B5E!jS<dTUe^PTtA-Tn92)fxUS6Vf_L-)Du!vlM9BP@TvxdFr>P&NU2wi7gy
+zvpt(|IHp@P$e%NabE|?NKhB^oD5TJkLK*&6fQO%&n8G>!VPc<553A|p+}ML&sluv?
+zsm1+j|5grV9UkfC53_Q}dH#~c3L^Y=0+ZT@0RNdl%3mQBRj04myC)I%8Wtr;<J=kK
+zxMm{YihRstUQf};y5Jx`Dj?`>(RLaU?@K1)wkYp{zL&<<4WgW~<Qi8GU|e{roBIwr
+zJl)M3E+6mW_UIvK22OIih@k=H?V6XIOe(uvgx3(MZIq`zB^7f88pm+L!G-_u==2)i
+z|1Y-RPb1ocB!4d<49gxU<DH(428b?dB|1w<nxk16=On6<&C2tYB&xJoq9`wNnU2zF
+zTR(-i&;B%w1fE|&^v!MD(0W!ooet06LB!2oNak0pz1CKjX2wuoz%Q*n#lIJD4Nv&W
+PEnM$?DSwQDsw4UfYQMrb
+
+diff --git a/backend/app/services/document_generator.py b/backend/app/services/document_generator.py
+index a65afef..f3828af 100644
+--- a/backend/app/services/document_generator.py
++++ b/backend/app/services/document_generator.py
+@@ -3450,6 +3450,72 @@ def _fill_new_gsu_xls_sheet(
+     )
+ 
+ 
++SANATORIUM_CONTRAINDICATIONS_DEFAULT = "Противопоказания для санаторно-курортного лечения отсутствуют"
++SANATORIUM_BENEFIT_DOCUMENT_DEFAULT = "Паспорт РФ"
++# Строчная: заглавная «X» в клетке высотой 15 пт обрезается сверху при печати через PDF.
++SANATORIUM_SEASON_MARK = "x"
++
++
++def _sanatorium_card(exams_by_role: dict[str, DoctorExam]) -> tuple[DoctorExam | None, dict]:
++    source_exam = exams_by_role.get("chairman") or exams_by_role.get("therapist")
++    fields = (source_exam.fields_json if source_exam is not None else None) or {}
++    return source_exam, fields
++
++
++def _sanatorium_field_or_default(fields: dict, key: str, default: str) -> str:
++    """Поле карточки 070/у, 072/у: нет ключа — текст бланка, пустое — пусто."""
++    if key not in fields:
++        return default
++    return str(fields.get(key) or "").strip()
++
++
++def _sanatorium_code_boxes(value: str, width: int) -> list[str]:
++    """Код в клетках формы: цифры прижаты вправо, «78» → «7», «8»; «3» → «», «3»."""
++    text = re.sub(r"\s", "", str(value or ""))[-width:]
++    return [""] * (width - len(text)) + list(text)
++
++
++def _sanatorium_doctor_line(name: str, position: str) -> str:
++    return ", ".join(part for part in (name.strip(), position.strip()) if part)
++
++
++def _sanatorium_diagnosis_line(diagnosis: str, mkb10: str) -> str:
++    if mkb10 and mkb10.casefold() not in diagnosis.casefold():
++        return ", ".join(part for part in (diagnosis, f"МКБ-10: {mkb10}") if part)
++    return diagnosis
++
++
++def _sanatorium_common_values(
++    context: dict[str, str],
++    exams_by_role: dict[str, DoctorExam],
++) -> dict[str, str]:
++    """Значения шапки 070/у и 072/у: карточка председателя, иначе карточка клиента."""
++    _, fields = _sanatorium_card(exams_by_role)
++    field = lambda *keys: _exam_field(fields, *keys)  # noqa: E731
++    benefit_document_given = any(
++        field(key) for key in ("benefitDocumentSeries", "benefitDocumentNumber", "benefitDocumentIssueDate")
++    )
++    return {
++        "oms": field("omsPolicy") or context.get("PolisOMS", ""),
++        "oms_issue_date": field("omsIssueDate"),
++        "insurance_organization": field("insuranceOrganization"),
++        "subject_code": field("subjectCode"),
++        "climate_code": field("climateCode"),
++        "climate_factor_code": field("climateFactorCode"),
++        "support_measure_code": field("supportMeasureCode"),
++        "accompaniment": field("accompaniment"),
++        "benefit_document": _sanatorium_field_or_default(
++            fields, "benefitDocumentName", SANATORIUM_BENEFIT_DOCUMENT_DEFAULT
++        ),
++        # Пустые поля документа — как раньше, паспорт из карточки клиента.
++        "benefit_series": field("benefitDocumentSeries") if benefit_document_given else context.get("DocumentSeries", ""),
++        "benefit_number": field("benefitDocumentNumber") if benefit_document_given else context.get("DocumentNumber", ""),
++        "benefit_date": field("benefitDocumentIssueDate") if benefit_document_given else context.get("DocumentDate", ""),
++        "phone": field("phone") or context.get("Phone", ""),
++        "snils": field("snils") or context.get("SNILS", ""),
++    }
++
++
+ def _fill_new_070_xls_sheet(
+     source_sheet,
+     target_sheet,
+@@ -3459,16 +3525,27 @@ def _fill_new_070_xls_sheet(
+     exams_by_role: dict[str, DoctorExam],
+ ) -> None:
+     medical = _new_xls_medical_values(context, exams_by_role)
+-    source_exam = exams_by_role.get("chairman") or exams_by_role.get("therapist")
+-    fields = source_exam.fields_json if source_exam is not None else {}
++    _, fields = _sanatorium_card(exams_by_role)
++    field = lambda *keys: _exam_field(fields, *keys)  # noqa: E731
++    common = _sanatorium_common_values(context, exams_by_role)
+     sanatorium = _first_non_empty(
+-        _exam_field(fields or {}, "sanatorium", "sanatoriumName", "treatmentOrganization"),
++        field("sanatorium", "sanatoriumName", "treatmentOrganization"),
+         _new_xls_context_value(context, "Sanatorium"),
+     )
+-    preferred = _first_non_empty(
+-        _exam_field(fields or {}, "preferredTreatmentPlace", "preferredPlace"),
+-        sanatorium,
++    preferred = _first_non_empty(field("preferredTreatmentPlace", "preferredPlace"), sanatorium)
++    referral_diagnosis = field("referralDiagnosis") or medical["diagnosis"]
++    referral_mkb10 = field("referralMkb10") or medical["mkb10"]
++    referral_line = referral_diagnosis
++    if referral_mkb10 and referral_mkb10.casefold() not in referral_diagnosis.casefold():
++        referral_line = " ".join(part for part in [referral_diagnosis, f"МКБ-10: {referral_mkb10}"] if part)
++    attending = _sanatorium_doctor_line(
++        field("attendingDoctorName") or _new_xls_exam_doctor(exams_by_role.get("therapist")),
++        field("attendingDoctorPosition"),
+     )
++    subject = _sanatorium_code_boxes(common["subject_code"], 2)
++    climate = _sanatorium_code_boxes(common["climate_code"], 2)
++    climate_factor = _sanatorium_code_boxes(common["climate_factor_code"], 2)
++    season = lambda key: SANATORIUM_SEASON_MARK if fields.get(key) else ""  # noqa: E731
+     _write_xls_pairs(
+         target_sheet,
+         source_sheet,
+@@ -3486,33 +3563,49 @@ def _fill_new_070_xls_sheet(
+             ((19, 7), _new_xls_date_text(client.birth_date)),
+             ((19, 27), context.get("SexFull") or context.get("SexCalc", "")),
+             ((21, 1), context.get("AddressCalc", "")),
+-            ((29, 20), _new_xls_context_value(context, "DisabilityCategoryCode")),
+-            ((29, 21), _new_xls_context_value(context, "BenefitCategoryCode")),
+-            ((33, 20), _new_xls_context_value(context, "InsuranceKind")),
+-            ((36, 3), context.get("DocumentSeries", "")),
+-            ((36, 8), context.get("DocumentNumber", "")),
+-            ((36, 20), context.get("DocumentDate", "")),
+-            ((36, 33), context.get("Phone", "")),
+-            ((39, 11), sanatorium),
+-            ((42, 1), medical["diagnosis_with_code"]),
+-            ((50, 10), _exam_field(fields or {}, "treatmentType", "treatmentMode")),
++            ((26, 20), common["oms_issue_date"]),
++            ((28, 20), common["insurance_organization"]),
++            ((29, 20), subject[0]),
++            ((29, 21), subject[1]),
++            ((30, 20), climate[0]),
++            ((30, 21), climate[1]),
++            ((31, 20), climate_factor[0]),
++            ((31, 21), climate_factor[1]),
++            ((32, 20), common["support_measure_code"]),
++            ((33, 20), common["accompaniment"]),
++            ((34, 29), common["benefit_document"]),
++            ((36, 3), common["benefit_series"]),
++            ((36, 8), common["benefit_number"]),
++            ((36, 20), common["benefit_date"]),
++            ((36, 33), common["phone"]),
++            ((42, 1), referral_line),
++            ((44, 10), field("comorbidDiagnosis")),
++            ((44, 34), field("comorbidMkb10")),
++            ((45, 10), field("disabilityDiagnosis", "disabilityCause")),
++            ((45, 34), field("disabilityMkb10")),
++            ((47, 1), _sanatorium_field_or_default(fields, "contraindications", SANATORIUM_CONTRAINDICATIONS_DEFAULT)),
++            ((50, 10), field("treatmentType", "treatmentMode")),
+             ((52, 7), preferred),
+-            ((56, 22), _new_xls_exam_doctor(exams_by_role.get("therapist"))),
+-            ((57, 22), _new_xls_signer(context, exams_by_role)),
++            ((55, 14), season("seasonWinter")),
++            ((55, 18), season("seasonSpring")),
++            ((55, 22), season("seasonSummer")),
++            ((55, 26), season("seasonAutumn")),
++            ((56, 22), attending),
++            ((57, 22), field("chairmanName") or _new_xls_signer(context, exams_by_role)),
+         ],
+     )
+     _write_xls_characters(
+         target_sheet,
+         source_sheet,
+         tuple((25, col_index) for col_index in range(15, 31)),
+-        context.get("PolisOMS", ""),
++        common["oms"],
+         digits_only=True,
+     )
+     _write_xls_characters(
+         target_sheet,
+         source_sheet,
+         tuple((37, col_index) for col_index in range(16, 30)),
+-        context.get("SNILS", ""),
++        common["snils"],
+     )
+ 
+ 
+@@ -3525,12 +3618,24 @@ def _fill_new_072_xls_sheet(
+     exams_by_role: dict[str, DoctorExam],
+ ) -> None:
+     medical = _new_xls_medical_values(context, exams_by_role)
+-    source_exam = exams_by_role.get("chairman") or exams_by_role.get("therapist")
+-    fields = source_exam.fields_json if source_exam is not None else {}
++    source_exam, fields = _sanatorium_card(exams_by_role)
++    field = lambda *keys: _exam_field(fields, *keys)  # noqa: E731
++    common = _sanatorium_common_values(context, exams_by_role)
+     sanatorium = _first_non_empty(
+-        _exam_field(fields or {}, "sanatorium", "sanatoriumName", "treatmentOrganization"),
++        field("sanatorium", "sanatoriumName", "treatmentOrganization"),
+         _new_xls_context_value(context, "Sanatorium"),
+     )
++    attending = _sanatorium_doctor_line(
++        field("attendingDoctorName") or _new_xls_exam_doctor(source_exam),
++        field("attendingDoctorPosition"),
++    )
++    # Графа «код по МКБ-10» за областью печати: код идёт в строку диагноза.
++    complication = _sanatorium_diagnosis_line(field("complicationDiagnosis"), field("complicationMkb10"))
++    comorbid = _sanatorium_diagnosis_line(field("comorbidDiagnosis"), field("comorbidMkb10"))
++    external = _sanatorium_diagnosis_line(field("externalCauseDiagnosis"), field("externalCauseMkb10"))
++    disability = _sanatorium_diagnosis_line(
++        field("disabilityDiagnosis", "disabilityCause"), field("disabilityMkb10")
++    )
+     _write_xls_pairs(
+         target_sheet,
+         source_sheet,
+@@ -3548,40 +3653,57 @@ def _fill_new_072_xls_sheet(
+             ((16, 7), _new_xls_date_text(client.birth_date)),
+             ((16, 24), context.get("SexFull") or context.get("SexCalc", "")),
+             ((18, 1), context.get("AddressCalc", "")),
+-            ((25, 20), _new_xls_context_value(context, "BenefitCategoryCode")),
+-            ((29, 20), _new_xls_context_value(context, "InsuranceKind")),
+-            ((32, 3), context.get("DocumentSeries", "")),
+-            ((32, 8), context.get("DocumentNumber", "")),
+-            ((32, 20), context.get("DocumentDate", "")),
+-            ((32, 33), context.get("Phone", "")),
++            ((22, 18), common["oms_issue_date"]),
++            ((24, 12), common["insurance_organization"]),
++            ((25, 20), common["subject_code"]),
++            ((26, 20), common["climate_code"]),
++            ((27, 20), common["climate_factor_code"]),
++            ((28, 20), common["support_measure_code"]),
++            ((29, 20), common["accompaniment"]),
++            ((31, 17), common["benefit_document"]),
++            ((32, 3), common["benefit_series"]),
++            ((32, 8), common["benefit_number"]),
++            ((32, 20), common["benefit_date"]),
++            ((32, 33), common["phone"]),
+             ((39, 14), sanatorium),
++            ((41, 4), field("sanatoriumOgrn")),
+             ((42, 14), context.get("ClientCalc", "")),
++            ((43, 12), field("treatmentStartDate")),
++            ((43, 24), field("treatmentEndDate")),
+             ((45, 1), medical["diagnosis_with_code"]),
++            ((47, 17), complication),
++            ((48, 17), comorbid),
++            ((49, 17), external),
++            ((50, 17), disability),
+             ((56, 1), medical["complaints"]),
+             ((58, 1), medical["anamnesis"]),
+             ((62, 1), medical["results"]),
+             ((68, 1), medical["diagnosis_with_code"]),
+-            ((75, 1), _exam_field(fields or {}, "additionalInformation", "additionalInfo")),
+-            ((78, 1), _exam_field(fields or {}, "disabilityCause", "disabilityDiagnosis")),
++            ((70, 17), complication),
++            ((71, 17), external),
++            ((72, 17), comorbid),
++            ((75, 1), field("additionalInformation", "additionalInfo")),
++            ((78, 1), disability),
+             ((83, 17), sanatorium),
+-            ((84, 28), _exam_field(fields or {}, "treatmentType", "treatmentMode")),
+-            ((87, 16), _exam_field(fields or {}, "voucherNumber", "permitNumber")),
+-            ((89, 1), _new_xls_exam_doctor(source_exam)),
+-            ((90, 28), _new_xls_signer(context, exams_by_role)),
++            ((84, 28), field("treatmentType", "treatmentMode")),
++            ((85, 13), field("treatmentDurationDays")),
++            ((87, 16), field("voucherNumber", "permitNumber")),
++            ((89, 1), attending),
++            ((90, 28), field("chairmanName") or _new_xls_signer(context, exams_by_role)),
+         ],
+     )
+     _write_xls_characters(
+         target_sheet,
+         source_sheet,
+         tuple((21, col_index) for col_index in range(22, 38)),
+-        context.get("PolisOMS", ""),
++        common["oms"],
+         digits_only=True,
+     )
+     _write_xls_characters(
+         target_sheet,
+         source_sheet,
+         tuple((33, col_index) for col_index in range(14, 28)),
+-        context.get("SNILS", ""),
++        common["snils"],
+     )
+ 
+ 
+diff --git a/backend/app/services/new_xls_templates.py b/backend/app/services/new_xls_templates.py
+index 4ace96b..89fc4b0 100644
+--- a/backend/app/services/new_xls_templates.py
++++ b/backend/app/services/new_xls_templates.py
+@@ -90,6 +90,56 @@ class LegacyXlsTemplateSpec:
+     fields: tuple[LegacyXlsField, ...]
+ 
+ 
++# Поля 070/у и 072/у, добавленные в декабре 2026: метка и клетка. Каждое
++# заполняется из своего поля карточки председателя (renderSanatoriumChairmanClassic).
++SANATORIUM_070_CARD_FIELDS: tuple[tuple[str, Cell], ...] = (
++    ("Дата выдачи полиса ОМС", (26, 20)),
++    ("Страховая организация", (28, 20)),
++    ("Климат 1", (30, 20)),
++    ("Климат 2", (30, 21)),
++    ("Климатические факторы 1", (31, 20)),
++    ("Климатические факторы 2", (31, 21)),
++    ("Код меры соцподдержки", (32, 20)),
++    ("Документ на соцуслуги", (34, 29)),
++    ("Сопутствующие заболевания", (44, 10)),
++    ("Сопутствующие МКБ", (44, 34)),
++    ("Причина инвалидности", (45, 10)),
++    ("Причина инвалидности МКБ", (45, 34)),
++    ("Противопоказания", (47, 1)),
++    ("Сезон зима", (55, 14)),
++    ("Сезон весна", (55, 18)),
++    ("Сезон лето", (55, 22)),
++    ("Сезон осень", (55, 26)),
++)
++SANATORIUM_070_CARD_CELLS: tuple[Cell, ...] = tuple(cell for _, cell in SANATORIUM_070_CARD_FIELDS)
++# «[Санаторий]» стоял в строке «Диагноз … направляется в санаторно-курортную
++# организацию:», где в форме 070/у нет названия санатория: поле убрано.
++SANATORIUM_070_RETIRED_CELLS: tuple[Cell, ...] = ((39, 11),)
++
++SANATORIUM_072_CARD_FIELDS: tuple[tuple[str, Cell], ...] = (
++    ("Дата выдачи полиса ОМС", (22, 18)),
++    ("Страховая организация", (24, 12)),
++    ("Климат", (26, 20)),
++    ("Климатические факторы", (27, 20)),
++    ("Код меры соцподдержки", (28, 20)),
++    ("Документ на соцуслуги", (31, 17)),
++    ("ОГРН санатория", (41, 4)),
++    ("Период лечения с", (43, 12)),
++    ("Период лечения по", (43, 24)),
++    ("Осложнения направления", (47, 17)),
++    ("Сопутствующие направления", (48, 17)),
++    ("Внешняя причина направления", (49, 17)),
++    ("Причина инвалидности направления", (50, 17)),
++    ("Осложнения", (70, 17)),
++    ("Внешняя причина", (71, 17)),
++    ("Сопутствующие", (72, 17)),
++    ("Продолжительность курса", (85, 13)),
++)
++# Графа «код по МКБ-10» 072/у (AN:AO) лежит за областью печати A:AL: код
++# печатается в строке диагноза, «Радикулопатия, МКБ-10: M54.1».
++SANATORIUM_072_CARD_CELLS: tuple[Cell, ...] = tuple(cell for _, cell in SANATORIUM_072_CARD_FIELDS)
++
++
+ # Coordinates are zero-based. Every cell below contains data that belongs to a
+ # patient, encounter, numbered blank, examination, or signing doctor. Static
+ # organization details and the prescribed form text intentionally remain intact.
+@@ -147,7 +197,11 @@ NEW_XLS_TEMPLATE_SPECS: tuple[NewXlsTemplateSpec, ...] = (
+             (52, 7),
+             (56, 22),
+             (57, 22),
++            # Декабрь 2026: у каждой строки формы 070/у своё поле из карточки
++            # председателя. Новые клетки только дописываются в конец списка.
++            *SANATORIUM_070_CARD_CELLS,
+         ),
++        retired_cells=SANATORIUM_070_RETIRED_CELLS,
+     ),
+     NewXlsTemplateSpec(
+         file_name="СКК 72 новый формат.xls",
+@@ -185,6 +239,8 @@ NEW_XLS_TEMPLATE_SPECS: tuple[NewXlsTemplateSpec, ...] = (
+             (87, 16),
+             (89, 1),
+             (90, 28),
++            # Декабрь 2026: недостающие строки формы 072/у из карточки председателя.
++            *SANATORIUM_072_CARD_CELLS,
+         ),
+     ),
+     NewXlsTemplateSpec(
+@@ -404,9 +460,9 @@ NEW_XLS_FIELD_LABELS: dict[str, dict[Cell, str]] = {
+         (19, 27): "Пол",
+         (21, 1): "Адрес",
+         **_indexed_labels("ОМС", _row_cells(25, 15, 30)),
+-        (29, 20): "Код инвалидности",
+-        (29, 21): "Код льготы",
+-        (33, 20): "Вид страхования",
++        (29, 20): "Код субъекта 1",
++        (29, 21): "Код субъекта 2",
++        (33, 20): "Сопровождение",
+         (36, 3): "Серия документа",
+         (36, 8): "Номер документа",
+         (36, 20): "Дата документа",
+@@ -418,6 +474,7 @@ NEW_XLS_FIELD_LABELS: dict[str, dict[Cell, str]] = {
+         (52, 7): "Место лечения",
+         (56, 22): "Терапевт",
+         (57, 22): "Подписант",
++        **{cell: label for label, cell in SANATORIUM_070_CARD_FIELDS},
+     },
+     "СКК 72 новый формат.xls": {
+         (12, 24): "Номер бланка",
+@@ -427,8 +484,8 @@ NEW_XLS_FIELD_LABELS: dict[str, dict[Cell, str]] = {
+         (16, 24): "Пол",
+         (18, 1): "Адрес",
+         **_indexed_labels("ОМС", _row_cells(21, 22, 37)),
+-        (25, 20): "Код льготы",
+-        (29, 20): "Вид страхования",
++        (25, 20): "Код субъекта",
++        (29, 20): "Сопровождение",
+         (32, 3): "Серия документа",
+         (32, 8): "Номер документа",
+         (32, 20): "Дата документа",
+@@ -448,6 +505,7 @@ NEW_XLS_FIELD_LABELS: dict[str, dict[Cell, str]] = {
+         (87, 16): "Номер путёвки",
+         (89, 1): "Врач",
+         (90, 28): "Подписант",
++        **{cell: label for label, cell in SANATORIUM_072_CARD_FIELDS},
+     },
+     "СПОРТ.xls": {
+         (1, 15): "Номер бланка",
+diff --git a/backend/app/services/template_catalog.py b/backend/app/services/template_catalog.py
+index 3bfb26f..39fe8e7 100644
+--- a/backend/app/services/template_catalog.py
++++ b/backend/app/services/template_catalog.py
+@@ -18,6 +18,7 @@ from app.services.new_xls_templates import (
+     RETIRED_BLANK_NUMBER_LABEL,
+     legacy_xls_markers,
+     legacy_xls_placeholder,
++    new_xls_label,
+     validate_editable_xls_template,
+     validate_legacy_editable_xls_template,
+ )
+@@ -516,6 +517,13 @@ def xls_override_has_retired_blank_number(file_name: str, path: Path) -> bool:
+     spec = NEW_XLS_TEMPLATE_BY_FILE.get(file_name.casefold())
+     if spec is None or not spec.retired_cells:
+         return False
++    # В 070/у номер бланка — живое поле (там убрано другое): его метка не старая.
++    if any(
++        new_xls_label(spec, cell) == RETIRED_BLANK_NUMBER_LABEL
++        for cell in spec.dynamic_cells
++        if cell not in spec.retired_cells
++    ):
++        return False
+     try:
+         book = xlrd.open_workbook(file_contents=path.read_bytes())
+     except Exception:
+diff --git a/backend/tests/test_new_xls_templates.py b/backend/tests/test_new_xls_templates.py
+index d94720f..73b78c4 100644
+--- a/backend/tests/test_new_xls_templates.py
++++ b/backend/tests/test_new_xls_templates.py
+@@ -534,7 +534,10 @@ class NewXlsTemplatesTests(unittest.TestCase):
+                 (18, 15): "Проверкин Алексей Сергеевич",
+                 (19, 7): "12.04.1988",
+                 (36, 33): "+7 999 123-45-67",
+-                (39, 11): "Санаторий Северный",
++                # «[Санаторий]» в строке диагноза убран: там нет названия санатория.
++                (39, 11): "",
++                (42, 1): "Плоскостопие МКБ-10: M21.4",
++                (52, 7): "Санаторий Северный",
+                 (57, 22): "Председатель Тестов",
+             },
+             "CKK72": {
+@@ -655,6 +658,13 @@ class NewXlsTemplatesTests(unittest.TestCase):
+         }
+         # Строка ЭКГ справки спорта без заключения печатает стандартный текст, как ЭКГ-бланк.
+         default_values[("СПОРТ.xls", (22, 2))] = EKG_STANDARD_CONCLUSION
++        # 070/у и 072/у без карточки печатают текст бланка: «Паспорт РФ» и
++        # «Противопоказания … отсутствуют».
++        default_values[("СКК 070 новый формат.xls", (34, 29))] = "Паспорт РФ"
++        default_values[("СКК 070 новый формат.xls", (47, 1))] = (
++            "Противопоказания для санаторно-курортного лечения отсутствуют"
++        )
++        default_values[("СКК 72 новый формат.xls", (31, 17))] = "Паспорт РФ"
+         with tempfile.TemporaryDirectory() as temporary_dir:
+             for spec in NEW_XLS_TEMPLATE_SPECS:
+                 with self.subTest(template=spec.file_name):
+diff --git a/backend/tests/test_sanatorium_chairman_card.py b/backend/tests/test_sanatorium_chairman_card.py
+new file mode 100644
+index 0000000..c2e97fc
+--- /dev/null
++++ b/backend/tests/test_sanatorium_chairman_card.py
+@@ -0,0 +1,290 @@
++"""070/у и 072/у: у каждой строки бланка своё поле карточки председателя.
++
++В декабре 2026 в бланках не было атрибутов для даты выдачи полиса ОМС,
++страховой организации, кодов субъекта, климата и меры соцподдержки,
++сопровождения, сопутствующих заболеваний, причины инвалидности, сезонов,
++ОГРН санатория, периода и продолжительности лечения, а поля карточки
++председателя (страховая организация, коды, документ на соцуслуги, лечащий
++врач и председатель) на печать не попадали.
++"""
++
++from __future__ import annotations
++
++import re
++import tempfile
++import unittest
++from pathlib import Path
++from types import SimpleNamespace
++
++import xlrd
++
++from app.services.document_generator import _generate_runtime_xls
++from app.services.new_xls_templates import (
++    NEW_XLS_TEMPLATE_BY_FILE,
++    new_xls_markers,
++    strip_new_xls_placeholder_padding,
++    validate_editable_xls_template,
++)
++
++ROOT = Path(__file__).resolve().parents[2]
++TEMPLATES = ROOT / "assets" / "templates"
++MODAL_JS = ROOT / "frontend" / "public" / "demo" / "doctor-exam-modal.js"
++FILE_070 = "СКК 070 новый формат.xls"
++FILE_072 = "СКК 72 новый формат.xls"
++
++CARD = {
++    "omsPolicy": "7800000000000001",
++    "omsIssueDate": "05.06.2020",
++    "snils": "111-222-333 44",
++    "phone": "+7 900 000-00-01",
++    "insuranceOrganization": "СОГАЗ-Мед",
++    "subjectCode": "78",
++    "climateCode": "5",
++    "climateFactorCode": "8",
++    "supportMeasureCode": "3",
++    "accompaniment": "2",
++    "benefitDocumentName": "Справка СФР",
++    "benefitDocumentSeries": "АА",
++    "benefitDocumentNumber": "555",
++    "benefitDocumentIssueDate": "01.03.2024",
++    "sanatoriumName": "Санаторий Дюны",
++    "sanatoriumOgrn": "1027800000000",
++    "voucherNumber": "П-12",
++    "treatmentStartDate": "01.07.2026",
++    "treatmentEndDate": "21.07.2026",
++    "treatmentDurationDays": "21",
++    "diagnosis": "Остеохондроз",
++    "mkb10": "M42.1",
++    "comorbidDiagnosis": "Гастрит",
++    "comorbidMkb10": "K29.5",
++    "complicationDiagnosis": "Радикулопатия",
++    "complicationMkb10": "M54.1",
++    "externalCauseDiagnosis": "Падение",
++    "externalCauseMkb10": "W19",
++    "disabilityDiagnosis": "Нет",
++    "disabilityMkb10": "Z00",
++    "complaints": "Боли в спине",
++    "anamnesis": "Болеет 5 лет",
++    "researchResults": "ОАК от 01.06.2026: гемоглобин 140",
++    "referralDiagnosis": "Остеохондроз поясничного отдела",
++    "referralMkb10": "M42.16",
++    "contraindications": "Противопоказаний нет",
++    "preferredTreatmentPlace": "Сестрорецк",
++    "seasonWinter": False,
++    "seasonSpring": True,
++    "seasonSummer": True,
++    "seasonAutumn": False,
++    "treatmentType": "1",
++    "additionalInformation": "Нуждается в диете",
++    "attendingDoctorName": "Иванова А.А.",
++    "attendingDoctorPosition": "врач-терапевт",
++    "chairmanName": "Петров П.П.",
++}
++
++EXPECTED_070 = {
++    (26, 20): "05.06.2020",
++    (28, 20): "СОГАЗ-Мед",
++    (29, 20): "7",
++    (29, 21): "8",
++    (30, 20): "",
++    (30, 21): "5",
++    (31, 21): "8",
++    (32, 20): "3",
++    (33, 20): "2",
++    (34, 29): "Справка СФР",
++    (36, 3): "АА",
++    (36, 8): "555",
++    (36, 20): "01.03.2024",
++    (36, 33): "+7 900 000-00-01",
++    (37, 16): "1",
++    (25, 15): "7",
++    (39, 11): "",
++    (42, 1): "Остеохондроз поясничного отдела МКБ-10: M42.16",
++    (44, 10): "Гастрит",
++    (44, 34): "K29.5",
++    (45, 10): "Нет",
++    (45, 34): "Z00",
++    (47, 1): "Противопоказаний нет",
++    (50, 10): "1",
++    (52, 7): "Сестрорецк",
++    (55, 14): "",
++    (55, 18): "x",
++    (55, 22): "x",
++    (55, 26): "",
++    (56, 22): "Иванова А.А., врач-терапевт",
++    (57, 22): "Петров П.П.",
++}
++
++EXPECTED_072 = {
++    (21, 22): "7",
++    (22, 18): "05.06.2020",
++    (24, 12): "СОГАЗ-Мед",
++    (25, 20): "78",
++    (26, 20): "5",
++    (27, 20): "8",
++    (28, 20): "3",
++    (29, 20): "2",
++    (31, 17): "Справка СФР",
++    (32, 3): "АА",
++    (32, 8): "555",
++    (32, 20): "01.03.2024",
++    (33, 14): "1",
++    (39, 14): "Санаторий Дюны",
++    (41, 4): "1027800000000",
++    (43, 12): "01.07.2026",
++    (43, 24): "21.07.2026",
++    (45, 1): "Остеохондроз МКБ-10: M42.1",
++    (47, 17): "Радикулопатия, МКБ-10: M54.1",
++    (48, 17): "Гастрит, МКБ-10: K29.5",
++    (49, 17): "Падение, МКБ-10: W19",
++    (50, 17): "Нет, МКБ-10: Z00",
++    (56, 1): "Боли в спине",
++    (58, 1): "Болеет 5 лет",
++    (62, 1): "ОАК от 01.06.2026: гемоглобин 140",
++    (68, 1): "Остеохондроз МКБ-10: M42.1",
++    (70, 17): "Радикулопатия, МКБ-10: M54.1",
++    (71, 17): "Падение, МКБ-10: W19",
++    (72, 17): "Гастрит, МКБ-10: K29.5",
++    (75, 1): "Нуждается в диете",
++    (78, 1): "Нет, МКБ-10: Z00",
++    (83, 17): "Санаторий Дюны",
++    (84, 28): "1",
++    (85, 13): "21",
++    (87, 16): "П-12",
++    (89, 1): "Иванова А.А., врач-терапевт",
++    (90, 28): "Петров П.П.",
++}
++
++CONTEXT = {
++    "ClientCalc": "Проверкин Алексей Сергеевич",
++    "SexFull": "мужской",
++    "AddressCalc": "г. Санкт-Петербург",
++    "PolisOMS": "1234567890123456",
++    "SNILS": "999-999-999 99",
++    "Phone": "+7 999 123-45-67",
++    "DocumentSeries": "4010",
++    "DocumentNumber": "123456",
++    "DocumentDate": "01.02.2015",
++    "Doctor": "Врач",
++}
++
++
++def _exam(role: str, doctor: str, fields: dict) -> SimpleNamespace:
++    return SimpleNamespace(
++        doctor_role_id=role,
++        doctor_name=doctor,
++        fields_json=fields,
++        diagnosis=fields.get("diagnosis", ""),
++        result_text="",
++        completed_at=None,
++        doctor=None,
++        doctor_id=None,
++        deleted_at=None,
++    )
++
++
++def _print(template: Path, fields: dict, exams: list | None = None) -> xlrd.sheet.Sheet:
++    spec = NEW_XLS_TEMPLATE_BY_FILE[template.name.casefold()]
++    client = SimpleNamespace(birth_date=None)
++    encounter = SimpleNamespace(encounter_date=None)
++    with tempfile.TemporaryDirectory() as directory:
++        output = Path(directory) / template.name
++        _generate_runtime_xls(
++            template,
++            output,
++            CONTEXT,
++            client,
++            encounter,
++            {"exams": exams if exams is not None else [_exam("chairman", "Председатель Тестов", fields)]},
++            print_variant=spec.print_variant,
++        )
++        return xlrd.open_workbook(str(output), formatting_info=True).sheet_by_index(0)
++
++
++def _copies(file_name: str) -> list[Path]:
++    return [
++        TEMPLATES / "Templates" / file_name,
++        TEMPLATES / "Centers" / "center-b" / file_name,
++        TEMPLATES / "Centers" / "center-c" / file_name,
++    ]
++
++
++def _marker_cells(path: Path) -> dict[tuple[int, int], tuple[int, int]]:
++    """Клетка поля в копии бланка: копия центра может стоять на строку выше."""
++    spec = NEW_XLS_TEMPLATE_BY_FILE[path.name.casefold()]
++    sheet = xlrd.open_workbook(str(path), formatting_info=True).sheet_by_index(0)
++    found = {}
++    for row in range(sheet.nrows):
++        for col in range(sheet.row_len(row)):
++            value = sheet.cell_value(row, col)
++            if not isinstance(value, str):
++                continue
++            for cell in spec.dynamic_cells:
++                if any(marker in value for marker in new_xls_markers(spec, cell)):
++                    found[cell] = (row, col)
++    return found
++
++
++class SanatoriumChairmanCardTests(unittest.TestCase):
++    def test_every_template_copy_keeps_every_field(self):
++        for file_name in (FILE_070, FILE_072):
++            spec = NEW_XLS_TEMPLATE_BY_FILE[file_name.casefold()]
++            for path in _copies(file_name):
++                with self.subTest(path=str(path)):
++                    validate_editable_xls_template(path, spec)
++
++    def test_card_fields_print_into_their_cells(self):
++        for file_name, expected in ((FILE_070, EXPECTED_070), (FILE_072, EXPECTED_072)):
++            for path in _copies(file_name):
++                sheet = _print(path, CARD)
++                located = _marker_cells(path)
++                for cell, value in expected.items():
++                    with self.subTest(path=str(path), cell=cell):
++                        printed = sheet.cell_value(*located.get(cell, cell))
++                        self.assertEqual(strip_new_xls_placeholder_padding(printed), value)
++
++    def test_without_card_the_blank_keeps_its_text_and_client_data(self):
++        sheet = _print(TEMPLATES / "Templates" / FILE_070, {})
++        self.assertEqual(strip_new_xls_placeholder_padding(sheet.cell_value(34, 29)), "Паспорт РФ")
++        self.assertEqual(
++            strip_new_xls_placeholder_padding(sheet.cell_value(47, 1)),
++            "Противопоказания для санаторно-курортного лечения отсутствуют",
++        )
++        self.assertEqual(strip_new_xls_placeholder_padding(sheet.cell_value(36, 3)), "4010")
++        self.assertEqual(strip_new_xls_placeholder_padding(sheet.cell_value(36, 33)), "+7 999 123-45-67")
++        self.assertEqual(strip_new_xls_placeholder_padding(sheet.cell_value(25, 15)), "1")
++        sheet = _print(TEMPLATES / "Templates" / FILE_072, {})
++        self.assertEqual(strip_new_xls_placeholder_padding(sheet.cell_value(31, 17)), "Паспорт РФ")
++        self.assertEqual(strip_new_xls_placeholder_padding(sheet.cell_value(32, 8)), "123456")
++
++    def test_cleared_default_fields_print_nothing(self):
++        sheet = _print(TEMPLATES / "Templates" / FILE_070, {"contraindications": "", "benefitDocumentName": ""})
++        self.assertEqual(strip_new_xls_placeholder_padding(sheet.cell_value(34, 29)), "")
++        self.assertEqual(strip_new_xls_placeholder_padding(sheet.cell_value(47, 1)), "")
++
++    def test_card_has_an_input_for_every_printed_field(self):
++        source = MODAL_JS.read_text(encoding="utf-8")
++        start = source.index("function renderSanatoriumChairmanClassic(")
++        body = source[start:source.index("\n  function ", start + 10)]
++        for key in CARD:
++            if key == "researchResults":
++                continue  # собирается из полей ОАК, ОАМ, ФЛГ, ЭКГ при сохранении
++            with self.subTest(key=key):
++                self.assertRegex(body, rf'"{re.escape(key)}"')
++
++    def test_card_defaults_match_print_defaults(self):
++        from app.services import document_generator
++
++        source = MODAL_JS.read_text(encoding="utf-8")
++        self.assertIn(
++            f'SANATORIUM_BENEFIT_DOCUMENT_DEFAULT = "{document_generator.SANATORIUM_BENEFIT_DOCUMENT_DEFAULT}"',
++            source,
++        )
++        self.assertIn(
++            f'SANATORIUM_CONTRAINDICATIONS_DEFAULT = "{document_generator.SANATORIUM_CONTRAINDICATIONS_DEFAULT}"',
++            source,
++        )
++
++
++if __name__ == "__main__":
++    unittest.main()
+diff --git a/frontend/public/demo/doctor-exam-modal.js b/frontend/public/demo/doctor-exam-modal.js
+index 801128d..0c2da38 100644
+--- a/frontend/public/demo/doctor-exam-modal.js
++++ b/frontend/public/demo/doctor-exam-modal.js
+@@ -912,6 +912,11 @@
+     return `<${tag} class="${classes}">${known ? escapeHtml(value) : "не указана"}</${tag}>`;
+   }
+ 
++  // Текст бланков 070/у и 072/у, который печатается, пока поле не изменено
++  // (SANATORIUM_*_DEFAULT в document_generator.py).
++  const SANATORIUM_BENEFIT_DOCUMENT_DEFAULT = "Паспорт РФ";
++  const SANATORIUM_CONTRAINDICATIONS_DEFAULT = "Противопоказания для санаторно-курортного лечения отсутствуют";
++
+   function renderSanatoriumChairmanClassic(template, exam, client, chairmanInfo) {
+     const fields = exam.fields || {};
+     const chairmanType = chairmanInfo.type || "certificate072";
+@@ -950,6 +955,11 @@
+     const formLabel = chairmanType === "certificate070" ? "070/у" : "072/у";
+     const rawClient = client?.rawApiClient || {};
+     const chairmanName = fieldValue("chairmanName", exam.doctorName || "");
++    // Пол и адрес печатаются из карточки клиента: здесь они только видны.
++    const clientAddress = client?.registration || rawClient.registration_text || rawClient.address_text || client?.address || "";
++    const clientSex = String(client?.sex || rawClient.sex || "").trim() ? (isFemaleClient(client) ? "женский" : "мужской") : "";
++    const staticValue = (text) =>
++      `<span class="doctor-classic-input doctor-classic-static ${text ? "" : "doctor-classic-static--empty"}">${escapeHtml(text || "не указано")}</span>`;
+     const attendingDoctorName = fieldValue("attendingDoctorName", therapistExam?.doctorName || "");
+     const researchField = (name, label, options = {}) => `
+       <label class="sanatorium-research-field ${escapeHtml(options.className || "")}">
+@@ -1003,6 +1013,11 @@
+               </div>
+             </div>
+ 
++            <div class="sanatorium-field-grid sanatorium-field-grid--two">
++              <label><span>Пол</span>${staticValue(clientSex)}</label>
++              <label><span>Регистрация (адрес)</span>${staticValue(clientAddress)}</label>
++            </div>
++
+             <label class="sanatorium-wide-field"><span>Медицинские требования</span>${textarea("medicalRequirements", fieldValue("medicalRequirements"))}</label>
+ 
+             <div class="sanatorium-chairman-grid">
+@@ -1010,16 +1025,19 @@
+                 <h3>Пациент и право на социальную поддержку</h3>
+                 <div class="sanatorium-field-grid sanatorium-field-grid--two">
+                   <label><span>Полис ОМС</span>${textInput("omsPolicy", fieldValue("omsPolicy", rawClient.oms_policy || ""))}</label>
++                  <label><span>Дата выдачи полиса ОМС</span>${textInput("omsIssueDate", fieldValue("omsIssueDate"), { dateMask: true })}</label>
+                   <label><span>СНИЛС</span>${textInput("snils", fieldValue("snils", rawClient.snils || client?.snils || ""))}</label>
++                  <label><span>Телефон</span>${textInput("phone", fieldValue("phone", rawClient.phone || client?.phone || ""))}</label>
+                 </div>
+                 <label class="sanatorium-wide-field sanatorium-wide-field--compact"><span>Наименование страховой медицинской организации</span>${textInput("insuranceOrganization", fieldValue("insuranceOrganization"))}</label>
+ 
+                 <div class="sanatorium-subsection">
+                   <h4>Документ, подтверждающий право на набор социальных услуг</h4>
++                  <label class="sanatorium-wide-field sanatorium-wide-field--compact"><span>Документ</span>${textInput("benefitDocumentName", fieldValue("benefitDocumentName", SANATORIUM_BENEFIT_DOCUMENT_DEFAULT))}</label>
+                   <div class="sanatorium-field-grid sanatorium-field-grid--three">
+-                    <label><span>Серия</span>${textInput("benefitDocumentSeries", fieldValue("benefitDocumentSeries"))}</label>
+-                    <label><span>Номер</span>${textInput("benefitDocumentNumber", fieldValue("benefitDocumentNumber"))}</label>
+-                    <label><span>Дата выдачи</span>${textInput("benefitDocumentIssueDate", fieldValue("benefitDocumentIssueDate"), { dateMask: true })}</label>
++                    <label><span>Серия</span>${textInput("benefitDocumentSeries", fieldValue("benefitDocumentSeries", rawClient.document_series || ""))}</label>
++                    <label><span>Номер</span>${textInput("benefitDocumentNumber", fieldValue("benefitDocumentNumber", rawClient.document_number || ""))}</label>
++                    <label><span>Дата выдачи</span>${textInput("benefitDocumentIssueDate", fieldValue("benefitDocumentIssueDate", window.formatApiDate?.(rawClient.document_issued_date) || ""), { dateMask: true })}</label>
+                   </div>
+                 </div>
+ 
+@@ -1042,6 +1060,7 @@
+                   ${diagnosisRow("Основное заболевание", "diagnosis", "mkb10")}
+                   ${diagnosisRow("Сопутствующие заболевания", "comorbidDiagnosis", "comorbidMkb10")}
+                   ${diagnosisRow("Осложнение основного заболевания", "complicationDiagnosis", "complicationMkb10")}
++                  ${diagnosisRow("Внешняя причина (при травмах, отравлениях)", "externalCauseDiagnosis", "externalCauseMkb10")}
+                   ${diagnosisRow("Заболевание — причина инвалидности", "disabilityDiagnosis", "disabilityMkb10")}
+                 </div>
+ 
+@@ -1101,6 +1120,7 @@
+ 
+                 <label class="sanatorium-wide-field"><span>Диагноз заболевания, для лечения которого пациент направляется в санаторно-курортную организацию</span>${textarea("referralDiagnosis", fieldValue("referralDiagnosis", fieldValue("diagnosis")))}</label>
+                 <label class="sanatorium-wide-field sanatorium-wide-field--compact"><span>МКБ-10 диагноза направления</span>${textInput("referralMkb10", fieldValue("referralMkb10", fieldValue("mkb10")))}</label>
++                <label class="sanatorium-wide-field sanatorium-wide-field--compact"><span>Противопоказания</span>${textInput("contraindications", fieldValue("contraindications", SANATORIUM_CONTRAINDICATIONS_DEFAULT))}</label>
+                 <label class="sanatorium-wide-field sanatorium-wide-field--compact"><span>Предпочтительное место лечения</span>${textInput("preferredTreatmentPlace", fieldValue("preferredTreatmentPlace", fieldValue("sanatoriumName")))}</label>
+ 
+                 <fieldset class="sanatorium-season-fieldset">
+diff --git a/frontend/public/demo/index.html b/frontend/public/demo/index.html
+index bde89f1..96f645e 100644
+--- a/frontend/public/demo/index.html
++++ b/frontend/public/demo/index.html
+@@ -104,6 +104,6 @@
+     <script src="./blanks-page.js?v=20261205-driver-duplicate-v1"></script>
+     <script src="./services-page.js?v=20261030-semd-services-group-v1"></script>
+     <script src="./client-modal.js?v=20261213-contract-speed-v1"></script>
+-    <script src="./doctor-exam-modal.js?v=20261219-semd196-chairman-v1"></script>
++    <script src="./doctor-exam-modal.js?v=20261219-sanatorium-fields-v1"></script>
+   </body>
+ </html>
+-- 
+2.43.0
+
