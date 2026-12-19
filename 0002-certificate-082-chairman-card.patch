@@ -1,0 +1,1020 @@
+From 86cf312146227660e27fbc6f7781ebf1b91e663f Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 19 Dec 2026 11:44:55 +0000
+Subject: [PATCH] =?UTF-8?q?=D0=A1=D0=BF=D1=80=D0=B0=D0=B2=D0=BA=D0=B0=2008?=
+ =?UTF-8?q?2:=20=D0=BA=D0=B0=D1=80=D1=82=D0=BE=D1=87=D0=BA=D0=B0=20=D0=BF?=
+ =?UTF-8?q?=D1=80=D0=B5=D0=B4=D1=81=D0=B5=D0=B4=D0=B0=D1=82=D0=B5=D0=BB?=
+ =?UTF-8?q?=D1=8F=20=E2=80=94=20=C2=AB=D0=9F=D1=80=D0=B8=20=D0=BE=D1=81?=
+ =?UTF-8?q?=D0=BC=D0=BE=D1=82=D1=80=D0=B5=20=D1=83=D1=81=D1=82=D0=B0=D0=BD?=
+ =?UTF-8?q?=D0=BE=D0=B2=D0=BB=D0=B5=D0=BD=D0=BE=C2=BB,=20=D1=81=D1=82?=
+ =?UTF-8?q?=D1=80=D0=B0=D0=BD=D0=B0,=20=D1=81=D1=80=D0=BE=D0=BA?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Карточка председателя для 082/у теперь как в справке: сверху ФИО, дата
+рождения и пол; поле «При осмотре установлено:» с уже вписанным текстом
+бланка (врач может поправить), «Страна:» и «Срок:» (по умолчанию 1 год).
+Строки ФЛГ/ЭКГ/СПИД/гепатиты, пункты вредности, очки и состояние здоровья
+из этой карточки убраны.
+
+Печать: в бланке заказчика эти строки вписаны текстом и порезаны Word на
+куски, поэтому абзацы «При осмотре установлено», «Страна», «Сроком»
+переписываются целиком из карточки. Врач в строках «Председатель
+комиссии» и «Врач терапевт» — «Фамилия И.О.» (председатель; терапевт,
+если есть его осмотр), без лишней точки после инициалов. Бланк заказчика
+положен в тесты как образец.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01M4xgPdw6oKmuADeuwg9XpF
+---
+ backend/app/services/document_generator.py    | 113 ++++++++++++++++--
+ ...\267\321\207\320\270\320\272\320\260.docx" | Bin 0 -> 16969 bytes
+ .../tests/test_chairman_certificate_082.py    |  87 ++++++++++++++
+ frontend/public/demo/doctor-exam-modal.js     |  88 +++++---------
+ frontend/public/demo/doctor-templates.js      |   2 +
+ frontend/public/demo/index.html               |   8 +-
+ frontend/public/demo/styles.css               |  82 +++----------
+ frontend/tests/chairman-082-card.test.mjs     |  69 +++++++++++
+ .../tests/psych342-chairman-card.test.mjs     |   2 +-
+ frontend/tests/psychiatrist-tabs.test.mjs     |   2 +-
+ 10 files changed, 311 insertions(+), 142 deletions(-)
+ create mode 100644 "backend/tests/fixtures/082\321\203_\321\210\320\260\320\261\320\273\320\276\320\275_\320\267\320\260\320\272\320\260\320\267\321\207\320\270\320\272\320\260.docx"
+ create mode 100644 frontend/tests/chairman-082-card.test.mjs
+
+diff --git a/backend/app/services/document_generator.py b/backend/app/services/document_generator.py
+index 61cd3cb..dbef029 100644
+--- a/backend/app/services/document_generator.py
++++ b/backend/app/services/document_generator.py
+@@ -727,15 +727,78 @@ def _replace_text_tokens(xml_text: str, context: dict[str, str], *, xml_escape:
+     return xml_text
+ 
+ 
+-def _replace_chairman_082_static_country(
++# Справка 082/у: строки, которые карточка председателя меняет в бланке. В бланке
++# заказчика они вписаны текстом («Страна: Болгария», «Сроком – на 1 год»,
++# «Сибирцев В.А»), а не метками, и Word режет их на куски, поэтому абзац
++# узнаём по началу текста и переписываем целиком одним куском.
++CERTIFICATE_082_DEFAULT_FINDINGS = (
++    "клинически здоров, инфекционными заболеваниями не болеет. Не страдает заболеваниями, "
++    "способными нанести вред здоровью людей, оговоренными в Международном Положении "
++    "о медико-санитарных правилах от 2005г."
++)
++CERTIFICATE_082_DEFAULT_TERM = "1 год"
++CERTIFICATE_082_PARAGRAPH_PATTERN = re.compile(r"<w:p(?![\w:])(?:\s[^>]*?)?(?<!/)>(?:(?!<w:p(?![\w:])).)*?</w:p>", re.S)
++CERTIFICATE_082_RUN_PATTERN = re.compile(r"<w:r(?![\w:])(?:\s[^>]*?)?(?<!/)>.*?</w:r>", re.S)
++# Точка после инициалов бывает в соседнем куске текста («В.А» + «. »): её тоже забираем,
++# иначе после «Петров П.П.» осталась бы вторая точка.
++CERTIFICATE_082_STATIC_DOCTOR_PATTERN = re.compile(
++    r"Сибирцев\s+В\.\s*А(?:\.|(</w:t></w:r>(?:(?!<w:t\b|</w:p>).)*?<w:t\b[^>]*>)\.)?",
++    re.S,
++)
++
++
++def _is_chairman_082_template(template_path: Path) -> bool:
++    return template_path.name.casefold() in CHAIRMAN_CERTIFICATE_082_TEMPLATE_FILES
++
++
++def _certificate_082_paragraph_lines(context: dict[str, str]) -> list[tuple[str, str]]:
++    findings = " ".join(str(context.get("Certificate082Findings", "") or "").split())
++    country = str(context.get("Country", "") or "").strip()
++    term = str(context.get("Certificate082Term", "") or "").strip().rstrip(".")
++    return [
++        ("при осмотре установлено", f"При осмотре установлено: {findings}".rstrip()),
++        ("страна", f"Страна: {country}".rstrip()),
++        ("сроком", f"Сроком – на {term}." if term else "Сроком –"),
++    ]
++
++
++def _rewrite_paragraph_text(paragraph_xml: str, text: str) -> str:
++    runs = list(CERTIFICATE_082_RUN_PATTERN.finditer(paragraph_xml))
++    text_runs = [run for run in runs if "<w:t" in run.group(0)]
++    if not text_runs:
++        return paragraph_xml
++    first_text = "".join(re.findall(r"<w:t\b[^>]*>([^<]*)</w:t>", text_runs[0].group(0)))
++    indent = first_text[: len(first_text) - len(first_text.lstrip())]
++    run_properties = re.search(r"<w:rPr>.*?</w:rPr>", text_runs[0].group(0), re.S)
++    new_run = (
++        f"<w:r>{run_properties.group(0) if run_properties else ''}"
++        f'<w:t xml:space="preserve">{escape_xml_text(indent + text)}</w:t></w:r>'
++    )
++    start = text_runs[0].start()
++    end = text_runs[-1].end()
++    # Закладки и пометки правописания между кусками текста больше ни к чему не относятся.
++    return paragraph_xml[:start] + new_run + paragraph_xml[end:]
++
++
++def _replace_chairman_082_static_lines(
+     template_path: Path,
+     xml_text: str,
+     context: dict[str, str],
+ ) -> str:
+-    if template_path.name.casefold() not in CHAIRMAN_CERTIFICATE_082_TEMPLATE_FILES:
++    if not _is_chairman_082_template(template_path):
+         return xml_text
+-    country = escape_xml_text(str(context.get("Country", "") or "").strip())
+-    return xml_text.replace(">Болгария<", f">{country}<")
++    pending = _certificate_082_paragraph_lines(context)
++
++    def replace_paragraph(match: re.Match[str]) -> str:
++        paragraph_xml = match.group(0)
++        paragraph_text = "".join(re.findall(r"<w:t\b[^>]*>([^<]*)</w:t>", paragraph_xml)).strip().casefold()
++        for index, (marker, line) in enumerate(pending):
++            if paragraph_text.startswith(marker):
++                pending.pop(index)
++                return _rewrite_paragraph_text(paragraph_xml, line)
++        return paragraph_xml
++
++    return CERTIFICATE_082_PARAGRAPH_PATTERN.sub(replace_paragraph, xml_text)
+ 
+ 
+ def _replace_chairman_082_static_doctor(
+@@ -743,12 +806,20 @@ def _replace_chairman_082_static_doctor(
+     xml_text: str,
+     context: dict[str, str],
+ ) -> str:
+-    if template_path.name.casefold() not in CHAIRMAN_CERTIFICATE_082_TEMPLATE_FILES:
+-        return xml_text
+-    doctor_name = escape_xml_text(str(context.get("Doctor", "") or "").strip())
+-    if not doctor_name:
++    """В строках «Председатель комиссии» и «Врач терапевт» — врачи карточек, «Фамилия И.О.»."""
++    if not _is_chairman_082_template(template_path):
+         return xml_text
+-    return re.sub(r"Сибирцев\s+В\.А\.?", doctor_name, xml_text)
++    chairman = _first_non_empty(context.get("Certificate082ChairmanDoctor"), _doctor_short_name(context.get("Doctor")))
++    therapist = _first_non_empty(context.get("Certificate082TherapistDoctor"), chairman)
++    names = iter([chairman, therapist])
++
++    def replace_name(match: re.Match[str]) -> str:
++        name = next(names, therapist)
++        if not name:
++            return match.group(0)
++        return escape_xml_text(name) + (match.group(1) or "")
++
++    return CERTIFICATE_082_STATIC_DOCTOR_PATTERN.sub(replace_name, xml_text)
+ 
+ 
+ def _append_bookmark_value(tree: ET.ElementTree, context: dict[str, str]) -> ET.ElementTree:
+@@ -991,7 +1062,7 @@ def _generate_docx(
+                     namespace_declarations = _document_namespace_declarations(xml_text)
+                     xml_text = _strike_unadmitted_gto_lines(xml_text, context)
+                     xml_text = _replace_text_tokens(xml_text, context, xml_escape=True)
+-                    xml_text = _replace_chairman_082_static_country(template_path, xml_text, context)
++                    xml_text = _replace_chairman_082_static_lines(template_path, xml_text, context)
+                     xml_text = _replace_chairman_082_static_doctor(template_path, xml_text, context)
+                     xml_text = _replace_prof_29n_static_doctor_names(xml_text, context)
+                     xml_text = _replace_certificate_086_static_doctor_names(xml_text, context)
+@@ -6146,6 +6217,11 @@ def _ekg_print_conclusion(raw: object) -> str:
+     return conclusion
+ 
+ 
++def _doctor_short_name(raw: object) -> str:
++    """«Фамилия Имя Отчество» → «Фамилия И.О.»; уже сокращённое имя не меняется."""
++    return _ekg_doctor_short_name(raw)
++
++
+ def _ekg_doctor_short_name(raw: object) -> str:
+     """Врач в строке «М.П … Врач:» бланка ЭКГ — «Фамилия И.О.», как в бланке заказчика.
+ 
+@@ -6269,14 +6345,27 @@ def _chairman_082_context_overrides(
+     template: DocumentTemplate,
+     exams: list[DoctorExam],
+     blank_form: BlankForm | None,
++    context: dict[str, str] | None = None,
+ ) -> dict[str, str]:
+     if not _template_file_names(template).intersection(CHAIRMAN_CERTIFICATE_082_TEMPLATE_FILES):
+         return {}
+ 
+-    chairman = _exam_map(exams).get("chairman")
++    exam_map = _exam_map(exams)
++    chairman = exam_map.get("chairman")
+     fields = (chairman.fields_json or {}) if chairman is not None else {}
++    findings = fields.get("certificate082Findings")
++    term = fields.get("certificate082Term")
++    chairman_doctor = _doctor_short_name(
++        _first_non_empty(_exam_doctor_name(chairman), (context or {}).get("Doctor"))
++    )
++    therapist_doctor = _doctor_short_name(_exam_doctor_name(exam_map.get("therapist")))
+     overrides = {
+         "Country": _first_field_value(fields, "country", "destinationCountry", "destination_country"),
++        # Пустое поле в карточке оставляем пустым; текст по умолчанию — только если поля ещё нет.
++        "Certificate082Findings": CERTIFICATE_082_DEFAULT_FINDINGS if findings is None else str(findings).strip(),
++        "Certificate082Term": CERTIFICATE_082_DEFAULT_TERM if term is None else str(term).strip(),
++        "Certificate082ChairmanDoctor": chairman_doctor,
++        "Certificate082TherapistDoctor": _first_non_empty(therapist_doctor, chairman_doctor),
+     }
+     if blank_form is not None:
+         full_number = str(blank_form.full_number or "").strip()
+@@ -7151,7 +7240,7 @@ def generate_document(
+                 start_after=_center_paper_journal_last_number(db, certificate_center_id),
+             )
+             context["CertificateNumber"] = sequential_number
+-        context.update(_chairman_082_context_overrides(template, document_exams, blank_form))
++        context.update(_chairman_082_context_overrides(template, document_exams, blank_form, context))
+         if contract_encounters:
+             # Номер один на весь договор, с какой бы строки журнала его ни печатали.
+             context["ContractNumber"] = f"Д-{contract_encounters[0].id}"
+diff --git "a/backend/tests/fixtures/082\321\203_\321\210\320\260\320\261\320\273\320\276\320\275_\320\267\320\260\320\272\320\260\320\267\321\207\320\270\320\272\320\260.docx" "b/backend/tests/fixtures/082\321\203_\321\210\320\260\320\261\320\273\320\276\320\275_\320\267\320\260\320\272\320\260\320\267\321\207\320\270\320\272\320\260.docx"
+new file mode 100644
+index 0000000000000000000000000000000000000000..f954aba5b4ee1a34252c1d8d5942548901c72e1f
+GIT binary patch
+literal 16969
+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
+
+literal 0
+HcmV?d00001
+
+diff --git a/backend/tests/test_chairman_certificate_082.py b/backend/tests/test_chairman_certificate_082.py
+index 1540ae1..d63b287 100644
+--- a/backend/tests/test_chairman_certificate_082.py
++++ b/backend/tests/test_chairman_certificate_082.py
+@@ -96,5 +96,92 @@ class ChairmanCertificate082Tests(unittest.TestCase):
+         self.assertNotIn("Сибирцев В.А.", text)
+ 
+ 
++CLIENT_TEMPLATE_PATH = Path(__file__).resolve().parent / "fixtures" / "082у_шаблон_заказчика.docx"
++
++
++def generate_082(template_path: Path, context: dict[str, str]) -> str:
++    with tempfile.TemporaryDirectory() as temporary_directory:
++        # Правки 082 узнают бланк по имени файла, как своя копия центра.
++        output_path = Path(temporary_directory) / "out.docx"
++        source = Path(temporary_directory) / "082у_шаблон.docx"
++        source.write_bytes(template_path.read_bytes())
++        _generate_docx(source, output_path, context)
++        with zipfile.ZipFile(output_path) as archive:
++            ET.fromstring(archive.read("word/document.xml"))  # документ не сломан
++        return docx_text(output_path)
++
++
++class ChairmanCertificate082CardFieldsTests(unittest.TestCase):
++    def overrides(self, fields, chairman_doctor="Сибирцев Вячеслав Александрович", therapist_doctor=None):
++        exams = [DoctorExam(doctor_role_id="chairman", fields_json=fields, doctor_name=chairman_doctor)]
++        if therapist_doctor:
++            exams.append(DoctorExam(doctor_role_id="therapist", fields_json={}, doctor_name=therapist_doctor))
++        template = SimpleNamespace(file_name=TEMPLATE_PATH.name, file_path=str(TEMPLATE_PATH))
++        return _chairman_082_context_overrides(template, exams, None, {"Doctor": "Врач"})
++
++    def context(self, **overrides):
++        context = {
++            "ReferenceNumber": "0000017",
++            "ClientCalc": "Иванов Иван Иванович",
++            "BirthDateCalc": "24.07.1986",
++            "VisitDate": "11.08.2026",
++            "Doctor": "Врач",
++        }
++        context.update(overrides)
++        return context
++
++    def test_new_card_prints_default_findings_and_one_year(self):
++        overrides = self.overrides({"country": "Турция"})
++
++        self.assertEqual(overrides["Certificate082Term"], "1 год")
++        self.assertIn("клинически здоров", overrides["Certificate082Findings"])
++        self.assertEqual(overrides["Certificate082ChairmanDoctor"], "Сибирцев В.А.")
++        self.assertEqual(overrides["Certificate082TherapistDoctor"], "Сибирцев В.А.")
++
++    def test_client_template_takes_card_fields_and_doctor_initials(self):
++        for template_path in (CLIENT_TEMPLATE_PATH, TEMPLATE_PATH):
++            with self.subTest(template=template_path.name):
++                overrides = self.overrides(
++                    {
++                        "country": "Турция",
++                        "certificate082Term": "6 месяцев",
++                        "certificate082Findings": "практически здоров",
++                    },
++                    chairman_doctor="Петрова Анна Сергеевна",
++                    therapist_doctor="Смирнов Олег Игоревич",
++                )
++                text = generate_082(template_path, self.context(**overrides))
++
++                self.assertIn("При осмотре установлено: практически здоров", text)
++                self.assertNotIn("клинически здоров", text)
++                self.assertIn("Страна: Турция", text)
++                self.assertIn("Сроком – на 6 месяцев.", text)
++                self.assertNotIn("Болгария", text)
++                self.assertNotIn("1 год", text)
++                self.assertNotIn("Сибирцев", text)
++                self.assertIn("Председатель комиссии", text)
++                chairman_at = text.index("Петрова А.С.")
++                therapist_at = text.index("Смирнов О.И.")
++                self.assertLess(chairman_at, therapist_at)
++                self.assertNotIn("Анна Сергеевна", text)
++                self.assertNotIn("..", text)
++                self.assertIn("МЕДИЦИНСКАЯ СПРАВКА № 0000017", text)
++                self.assertIn("Иванов Иван Иванович", text)
++
++    def test_untouched_card_prints_template_text_with_chosen_country(self):
++        overrides = self.overrides({"country": "Сербия"})
++        text = generate_082(CLIENT_TEMPLATE_PATH, self.context(**overrides))
++
++        self.assertIn(
++            "При осмотре установлено: клинически здоров, инфекционными заболеваниями не болеет. "
++            "Не страдает заболеваниями, способными нанести вред здоровью людей, оговоренными "
++            "в Международном Положении о медико-санитарных правилах от 2005г.",
++            text,
++        )
++        self.assertIn("Страна: Сербия", text)
++        self.assertIn("Сроком – на 1 год.", text)
++        self.assertEqual(text.count("Сибирцев В.А."), 2)
++
++
+ if __name__ == "__main__":
+     unittest.main()
+diff --git a/frontend/public/demo/doctor-exam-modal.js b/frontend/public/demo/doctor-exam-modal.js
+index bd13e1b..61da5cd 100644
+--- a/frontend/public/demo/doctor-exam-modal.js
++++ b/frontend/public/demo/doctor-exam-modal.js
+@@ -1,5 +1,9 @@
+ (function () {
+   const CHAIRMAN_MEDICAL_REQUIREMENTS_HISTORY_KEY = "vova-chairman-medical-requirements-history-v1";
++  // Текст справки 082/у, который карточка председателя вписывает сама.
++  const CERTIFICATE_082_DEFAULT_FINDINGS =
++    "клинически здоров, инфекционными заболеваниями не болеет. Не страдает заболеваниями, способными нанести вред здоровью людей, оговоренными в Международном Положении о медико-санитарных правилах от 2005г.";
++  const CERTIFICATE_082_DEFAULT_TERM = "1 год";
+ 
+   function escapeHtml(value) {
+     return String(value ?? "")
+@@ -1139,31 +1143,17 @@
+     `;
+   }
+ 
++  // Справка 082/у в карточке председателя: только то, что меняется в самой справке —
++  // текст «При осмотре установлено» (уже вписан, врач может поправить), страна и срок.
+   function renderCertificate082ChairmanClassic(template, exam, client, chairmanInfo) {
+     const fields = exam.fields || {};
+     const fullName = client?.fullName || client?.name || client?.fio || "Клиент";
+-    const healthOptions = [
+-      "Здоров",
+-      "Не здоров",
+-      "Годен",
+-      "Не годен",
+-      "Практически здоров",
+-      "I группа здоровья",
+-      "II группа здоровья",
+-      "III группа здоровья",
+-      "IV группа здоровья",
+-      "V группа здоровья",
+-    ];
+-    const currentHealthStatus = String(fields.healthStatus || fields.conclusion || "Здоров");
+-    const selectOptions = healthOptions.includes(currentHealthStatus)
+-      ? healthOptions
+-      : [currentHealthStatus, ...healthOptions];
+-    const resultRow = (label, name, value = "") => `
+-      <label class="certificate082-result-row">
+-        <span>${escapeHtml(label)}</span>
+-        <textarea class="doctor-classic-textarea certificate082-result-input" name="${escapeHtml(name)}">${escapeHtml(value)}</textarea>
+-      </label>
+-    `;
++    const fieldDefault = (key) => template.fields?.find((field) => field.key === key)?.defaultValue ?? "";
++    const findings = fields.certificate082Findings ?? (fieldDefault("certificate082Findings") || CERTIFICATE_082_DEFAULT_FINDINGS);
++    const term = fields.certificate082Term ?? (fieldDefault("certificate082Term") || CERTIFICATE_082_DEFAULT_TERM);
++    const sexKey = window.getClientSexKey?.(client) || "";
++    const sexLabel = sexKey === "female" ? "Женский" : sexKey === "male" ? "Мужской" : "";
++    const conclusion = String(fields.conclusion || fields.healthStatus || "Здоров");
+ 
+     return `
+       <div class="doctor-classic-backdrop" data-doctor-exam-modal>
+@@ -1184,44 +1174,36 @@
+             data-chairman-form-type="certificate082"
+           >
+             <div class="certificate082-patient-row">
++              <label class="certificate082-patient-row__fio">
++                <span>Ф.И.О.</span>
++                <input class="doctor-classic-input doctor-classic-input--fio" type="text" name="patientFullName" value="${escapeHtml(fullName)}" readonly />
++              </label>
+               <label>
+                 <span>Дата рождения</span>
+                 ${birthDateStatic(client)}
+               </label>
+-              <label class="certificate082-patient-row__fio">
+-                <span>Ф.И.О.</span>
+-                <input class="doctor-classic-input doctor-classic-input--fio" type="text" name="patientFullName" value="${escapeHtml(fullName)}" readonly />
++              <label>
++                <span>Пол</span>
++                <span class="doctor-classic-input doctor-classic-static${sexLabel ? "" : " doctor-classic-static--empty"}">${sexLabel ? escapeHtml(sexLabel) : "не указан"}</span>
+               </label>
+-              <div class="certificate082-patient-flags">
+-                ${renderCheckboxField("hasGlasses", !!fields.hasGlasses, "очки")}
+-                ${renderCheckboxField("hasHearingAid", !!fields.hasHearingAid, "слуховой аппарат")}
+-              </div>
+             </div>
+ 
+-            <label class="certificate082-requirements">
+-              <span>Пункты вредности</span>
+-              <div class="chairman-requirements-control">
+-                <textarea class="doctor-classic-textarea certificate082-requirements__input" name="medicalRequirements" data-medical-requirements-input>${escapeHtml(fields.medicalRequirements ?? "")}</textarea>
+-                <button type="button" class="chairman-requirements-picker-btn" data-medical-requirements-open title="Выбрать из сохранённых" aria-label="Выбрать из сохранённых">...</button>
+-              </div>
++            <label class="certificate082-findings">
++              <span>При осмотре установлено:</span>
++              <textarea class="doctor-classic-textarea certificate082-findings__input" name="certificate082Findings">${escapeHtml(findings)}</textarea>
+             </label>
+ 
+-            <section class="certificate082-results" aria-label="Результаты обследований">
+-              ${resultRow("ФЛГ", "fluorography", fields.fluorography ?? "")}
+-              ${resultRow("ЭКГ", "ekgConclusion", fields.ekgConclusion || fields.ekg || "")}
+-              ${resultRow("СПИД", "hivResult", fields.hivResult ?? "")}
+-              ${resultRow("Гепатиты", "hepatitisResult", fields.hepatitisResult ?? "")}
+-              ${resultRow("Страна", "country", fields.country ?? "")}
+-            </section>
++            <label class="certificate082-line">
++              <span>Страна:</span>
++              <input class="doctor-classic-input" type="text" name="country" value="${escapeHtml(fields.country ?? "")}" />
++            </label>
+ 
+-            <label class="certificate082-health-status">
+-              <span>По состоянию здоровья</span>
+-              <select class="doctor-classic-select" name="healthStatus">
+-                ${selectOptions.map((option) => `<option value="${escapeHtml(option)}" ${option === currentHealthStatus ? "selected" : ""}>${escapeHtml(option)}</option>`).join("")}
+-              </select>
++            <label class="certificate082-line">
++              <span>Срок:</span>
++              <input class="doctor-classic-input" type="text" name="certificate082Term" value="${escapeHtml(term)}" placeholder="например, 1 год" />
+             </label>
+ 
+-            <input type="hidden" name="conclusion" value="${escapeHtml(currentHealthStatus)}" data-certificate082-conclusion />
++            <input type="hidden" name="conclusion" value="${escapeHtml(conclusion)}" />
+ 
+             <div class="chairman-actions certificate082-actions">
+               <button type="submit" class="chairman-action-btn">Сохранить</button>
+@@ -2767,16 +2749,6 @@
+     if (!form) return;
+ 
+     if (form.dataset.doctorRoleId === "chairman") {
+-      if (form.dataset.chairmanFormType === "certificate082") {
+-        const healthStatus = form.elements.healthStatus;
+-        const conclusion = form.querySelector("[data-certificate082-conclusion]");
+-        const syncHealthConclusion = () => {
+-          if (conclusion && healthStatus) conclusion.value = healthStatus.value;
+-        };
+-        healthStatus?.addEventListener("change", syncHealthConclusion);
+-        syncHealthConclusion();
+-      }
+-
+       // Строка «Описать» нужна только при ограничениях: с ответом «НЕТ» её нет.
+       if (form.dataset.chairmanFormType === "gto") {
+         const restrictionsText = form.querySelector("[data-gto-restrictions-text]");
+diff --git a/frontend/public/demo/doctor-templates.js b/frontend/public/demo/doctor-templates.js
+index b12c2f6..d078c9d 100644
+--- a/frontend/public/demo/doctor-templates.js
++++ b/frontend/public/demo/doctor-templates.js
+@@ -829,6 +829,8 @@
+     { key: "hivResult", label: "Результат обследования на ВИЧ", type: "textarea", defaultValue: "" },
+     { key: "hepatitisResult", label: "Результат обследования на гепатиты", type: "textarea", defaultValue: "" },
+     { key: "country", label: "Страна назначения", type: "text", defaultValue: "" },
++    { key: "certificate082Findings", label: "При осмотре установлено", type: "textarea", defaultValue: "клинически здоров, инфекционными заболеваниями не болеет. Не страдает заболеваниями, способными нанести вред здоровью людей, оговоренными в Международном Положении о медико-санитарных правилах от 2005г." },
++    { key: "certificate082Term", label: "Срок", type: "text", defaultValue: "1 год" },
+     { key: "healthStatus", label: "По состоянию здоровья", type: "select", options: ["Здоров", "Не здоров", "Годен", "Не годен", "Практически здоров", "I группа здоровья", "II группа здоровья", "III группа здоровья", "IV группа здоровья", "V группа здоровья"], defaultValue: "Здоров" },
+ 
+     { key: "bloodGroup", label: "Группа крови", type: "select", options: ["0 (I)", "A (II)", "B (III)", "AB (IV)"], defaultValue: "0 (I)" },
+diff --git a/frontend/public/demo/index.html b/frontend/public/demo/index.html
+index 7065e00..37da322 100644
+--- a/frontend/public/demo/index.html
++++ b/frontend/public/demo/index.html
+@@ -4,7 +4,7 @@
+     <meta charset="UTF-8" />
+     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+     <title>MedCenters Demo</title>
+-    <link rel="stylesheet" href="./styles.css?v=20261219-psych342-card-v1" />
++    <link rel="stylesheet" href="./styles.css?v=20261219-chairman-082-card-v1" />
+   </head>
+   <body>
+     <div class="app-shell">
+@@ -85,7 +85,7 @@
+     </div>
+ 
+     <script src="./doctor-presets.js?v=20260611-doctor-presets-utf8"></script>
+-    <script src="./doctor-templates.js?v=20261109-chairman-punkty-vrednosti-v1"></script>
++    <script src="./doctor-templates.js?v=20261219-chairman-082-card-v1"></script>
+     <script src="./service-cards.js?v=20261024-ekg-bottom-to-top-v1"></script>
+     <script>
+       window.DEMO_API_BASE_URL =
+@@ -100,10 +100,10 @@
+     <script src="./work-status.js?v=20261108-marks-work-status-v1"></script>
+     <script src="./audit-journal.js?v=20261205-set-shift-cycle-day-v1"></script>
+     <script src="./print-agents.js?v=20261205-print-on-this-pc-v1"></script>
+-    <script src="./app.js?v=20261219-semd196-series-v1"></script>
++    <script src="./app.js?v=20261219-doctor-card-speed-v1"></script>
+     <script src="./blanks-page.js?v=20261205-driver-duplicate-v1"></script>
+     <script src="./services-page.js?v=20261030-semd-services-group-v1"></script>
+     <script src="./client-modal.js?v=20261213-contract-speed-v1"></script>
+-    <script src="./doctor-exam-modal.js?v=20261219-psych342-card-v1"></script>
++    <script src="./doctor-exam-modal.js?v=20261219-chairman-082-card-v1"></script>
+   </body>
+ </html>
+diff --git a/frontend/public/demo/styles.css b/frontend/public/demo/styles.css
+index 2b2b5f4..385910b 100644
+--- a/frontend/public/demo/styles.css
++++ b/frontend/public/demo/styles.css
+@@ -3360,119 +3360,69 @@ body[data-page="dashboard"] .sketch-table__grid--row > .excel-doctor-mark {
+ }
+ 
+ .certificate082-chairman-window {
+-  width: min(1040px, 96vw);
++  width: min(860px, 96vw);
+   background: #f7f4ec;
+ }
+ 
+ .certificate082-chairman-form {
+   display: grid;
+-  gap: 18px;
+-  min-height: min(700px, 82vh);
++  gap: 16px;
+   padding: 20px 24px 24px;
+   color: #1d2b36;
+ }
+ 
+ .certificate082-patient-row {
+   display: grid;
+-  grid-template-columns: 170px minmax(300px, 1fr) auto;
++  grid-template-columns: minmax(280px, 1fr) 150px 130px;
+   gap: 16px;
+   align-items: end;
+ }
+ 
+ .certificate082-patient-row label,
+-.certificate082-requirements,
+-.certificate082-health-status {
++.certificate082-findings {
+   display: grid;
+   gap: 6px;
+ }
+ 
+-.certificate082-patient-row label > span,
+-.certificate082-requirements > span,
+-.certificate082-health-status > span {
++.certificate082-patient-row label > span {
+   color: #455664;
+   font-size: 12px;
+   font-weight: 800;
+ }
+ 
+-.certificate082-patient-flags {
+-  display: flex;
+-  flex-wrap: wrap;
+-  gap: 12px;
+-  padding-bottom: 7px;
+-}
+-
+-.certificate082-requirements {
+-  grid-template-columns: 155px minmax(0, 1fr);
+-  align-items: start;
+-}
+-
+-.certificate082-requirements > span {
+-  padding-top: 11px;
+-  font-size: 15px;
+-}
+-
+-.certificate082-requirements__input {
+-  min-height: 84px;
+-  resize: vertical;
+-}
+-
+-.certificate082-results {
+-  display: grid;
+-  gap: 10px;
+-}
+-
+-.certificate082-result-row {
+-  display: grid;
+-  grid-template-columns: 155px minmax(0, 1fr);
+-  gap: 12px;
+-  align-items: center;
+-}
+-
+-.certificate082-result-row > span {
++.certificate082-findings > span,
++.certificate082-line > span {
+   color: #263a49;
+   font-size: 16px;
+   font-weight: 800;
+ }
+ 
+-.certificate082-result-input {
+-  min-height: 46px;
++.certificate082-findings .certificate082-findings__input {
++  min-height: 120px;
+   resize: vertical;
+   background: #fff;
+ }
+ 
+-.certificate082-health-status {
+-  grid-template-columns: 220px minmax(240px, 360px);
++.certificate082-line {
++  display: grid;
++  grid-template-columns: 90px minmax(0, 1fr);
++  gap: 12px;
+   align-items: center;
+-  margin-top: 4px;
+ }
+ 
+-.certificate082-health-status > span {
+-  color: #263a49;
+-  font-size: 16px;
+-}
+-
+-.certificate082-health-status .doctor-classic-select {
+-  min-height: 42px;
++.certificate082-line .doctor-classic-input {
+   background: #fff;
+-  font-size: 15px;
+ }
+ 
+ .certificate082-actions {
+-  align-self: end;
+-  margin-top: auto;
++  margin-top: 4px;
+ }
+ 
+ @media (max-width: 780px) {
+   .certificate082-patient-row,
+-  .certificate082-requirements,
+-  .certificate082-result-row,
+-  .certificate082-health-status {
++  .certificate082-line {
+     grid-template-columns: 1fr;
+   }
+-
+-  .certificate082-patient-flags {
+-    padding-bottom: 0;
+-  }
+ }
+ 
+ .gto-chairman-window {
+diff --git a/frontend/tests/chairman-082-card.test.mjs b/frontend/tests/chairman-082-card.test.mjs
+new file mode 100644
+index 0000000..f94825e
+--- /dev/null
++++ b/frontend/tests/chairman-082-card.test.mjs
+@@ -0,0 +1,69 @@
++import assert from "node:assert/strict";
++import { readFileSync } from "node:fs";
++import test from "node:test";
++import vm from "node:vm";
++import { fileURLToPath } from "node:url";
++import { dirname, resolve } from "node:path";
++
++const testDir = dirname(fileURLToPath(import.meta.url));
++const modalSource = readFileSync(resolve(testDir, "../public/demo/doctor-exam-modal.js"), "utf8");
++const templatesSource = readFileSync(resolve(testDir, "../public/demo/doctor-templates.js"), "utf8");
++
++function renderCard({ fields = {}, client = {} } = {}) {
++  const window = {
++    appState: { doctorExamModal: { isOpen: true, clientId: 7, visitId: "visit-1", doctorRoleId: "chairman" } },
++    getDoctorTemplate: () => ({ id: "chairman", name: "Председатель", layout: "chairmanClassic", fields: [] }),
++    getDoctorExam: () => ({ id: "exam-1", fields }),
++    getClientPool: () => [{ id: 7, fullName: "Иванова Анна Петровна", birthDate: "28.01.1990", ...client }],
++    getChairmanFormInfo: () => ({ type: "certificate082", label: "Председатель: справка 082у", templateName: "082у" }),
++    getClientSexKey: (item) => (item.sex === "Женский" ? "female" : item.sex === "Мужской" ? "male" : ""),
++  };
++  const context = vm.createContext({
++    window,
++    document: { addEventListener() {}, querySelector: () => null, querySelectorAll: () => [] },
++    setTimeout: () => 0,
++  });
++  vm.runInContext(modalSource, context);
++  return window.renderDoctorExamModal();
++}
++
++test("карточка 082: сверху ФИО, дата рождения и пол", () => {
++  const html = renderCard({ client: { sex: "Женский" } });
++
++  assert.ok(html.includes('value="Иванова Анна Петровна"'));
++  assert.match(html, /Дата рождения<\/span>\s*<span[^>]*>28\.01\.1990<\/span>/);
++  assert.match(html, /Пол<\/span>\s*<span[^>]*>Женский<\/span>/);
++});
++
++test("карточка 082: «При осмотре установлено» уже заполнено, срок — 1 год, страна пустая", () => {
++  const html = renderCard();
++
++  assert.ok(html.includes("При осмотре установлено:"));
++  assert.match(
++    html,
++    /<textarea[^>]*name="certificate082Findings"[^>]*>клинически здоров, инфекционными заболеваниями не болеет\. Не страдает заболеваниями, способными нанести вред здоровью людей, оговоренными в Международном Положении о медико-санитарных правилах от 2005г\.<\/textarea>/,
++  );
++  assert.match(html, /<input[^>]*name="country"[^>]*value=""/);
++  assert.match(html, /<input[^>]*name="certificate082Term"[^>]*value="1 год"/);
++});
++
++test("карточка 082: сохранённые значения врача не подменяются текстом по умолчанию", () => {
++  const html = renderCard({ fields: { certificate082Findings: "практически здоров", country: "Турция", certificate082Term: "" } });
++
++  assert.match(html, /name="certificate082Findings"[^>]*>практически здоров<\/textarea>/);
++  assert.match(html, /name="country"[^>]*value="Турция"/);
++  assert.match(html, /name="certificate082Term"[^>]*value=""/);
++});
++
++test("карточка 082: старых строк исследований, вредности и состояния здоровья нет", () => {
++  const html = renderCard();
++
++  for (const name of ["fluorography", "ekgConclusion", "hivResult", "hepatitisResult", "medicalRequirements", "healthStatus", "hasGlasses"]) {
++    assert.doesNotMatch(html, new RegExp(`name="${name}"`), `лишнее поле ${name}`);
++  }
++});
++
++test("поля карточки 082 описаны в шаблоне председателя со значениями по умолчанию", () => {
++  assert.match(templatesSource, /key: "certificate082Findings"[^}]*defaultValue: "клинически здоров,/);
++  assert.match(templatesSource, /key: "certificate082Term"[^}]*defaultValue: "1 год"/);
++});
+diff --git a/frontend/tests/psych342-chairman-card.test.mjs b/frontend/tests/psych342-chairman-card.test.mjs
+index 121c5c8..4025593 100644
+--- a/frontend/tests/psych342-chairman-card.test.mjs
++++ b/frontend/tests/psych342-chairman-card.test.mjs
+@@ -115,5 +115,5 @@ test("окно 342н без прокрутки, есть блок кнопок 
+   const windowRule = stylesSource.match(/\.psych342-chairman-window \{[^}]*\}/)?.[0] || "";
+   assert.match(windowRule, /overflow: hidden/);
+   assert.match(windowRule, /max-height: calc\(100vh - 24px\)/);
+-  assert.match(indexSource, /doctor-exam-modal\.js\?v=20261219-psych342-card-v1/);
++  assert.match(indexSource, /doctor-exam-modal\.js\?v=20261219-chairman-082-card-v1/);
+ });
+diff --git a/frontend/tests/psychiatrist-tabs.test.mjs b/frontend/tests/psychiatrist-tabs.test.mjs
+index 8fb0e12..22229a8 100644
+--- a/frontend/tests/psychiatrist-tabs.test.mjs
++++ b/frontend/tests/psychiatrist-tabs.test.mjs
+@@ -28,5 +28,5 @@ test("вкладки психиатра переключаются на мест
+ });
+ 
+ test("index.html грузит doctor-exam-modal.js с новым токеном кэша", () => {
+-  assert.match(indexSource, /doctor-exam-modal\.js\?v=20261219-psych342-card-v1/);
++  assert.match(indexSource, /doctor-exam-modal\.js\?v=20261219-chairman-082-card-v1/);
+ });
+-- 
+2.43.0
+
