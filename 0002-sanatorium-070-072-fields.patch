@@ -1,4 +1,4 @@
-From 0bb624f2918229424f899014beeaa99791f72ac2 Mon Sep 17 00:00:00 2001
+From ebf22fba8c579b5143d7f20bc000638230c0cf25 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Sat, 19 Dec 2026 15:36:57 +0000
 Subject: [PATCH] =?UTF-8?q?070/=D1=83=20=D0=B8=20072/=D1=83:=20=D1=83=20?=
@@ -57,7 +57,7 @@ Claude-Session: https://claude.ai/code/session_01M4xgPeEa2qZrH44Q5PcsnV
  create mode 100644 backend/tests/test_sanatorium_chairman_card.py
 
 diff --git a/AGENTS.md b/AGENTS.md
-index 9ceedb2..0c07040 100644
+index a42a9e6..8a1cffa 100644
 --- a/AGENTS.md
 +++ b/AGENTS.md
 @@ -161,6 +161,8 @@ A batch's number width is exactly the digits the operator typed (`batch_number_w
@@ -68,7 +68,7 @@ index 9ceedb2..0c07040 100644
 +
  **The 342н certificate numbers its ВК protocol.** «Справка_342н_псих_освид.xls» (sheet «Проф2») had the text «Проф2 4993» after «Протокол ВК №», so every certificate carried the same number until December 2026. That cell is now the last legacy field `protocol_number` («Номер протокола»), filled with a sequential number per centre (`_next_sequential_document_number`, as the ЛМК certificate, starting from 1); reprinting the same encounter keeps its number. A centre's own copy that still has «Проф2 NNNN» gets the marker on that cell instead of being retired: at startup `add_protocol_number_to_prof2_copies()` runs before `retire_outdated_template_overrides()` and keeps the previous file as `*.before-protocol-number-<time>`, and an upload on «Шаблоны» is upgraded the same way (`prof2_copy_with_protocol_marker`). The BIFF marker writer behind `scripts/add_legacy_xls_markers.py` lives in `app/services/xls_marker_writer.py`. `test_prof2_protocol_number.py` covers it.
  
- **Generated files** are recorded in `generated_documents` table and stored on disk. Contract templates go into `storage/generated/contracts/`.
+ **Yellow field cells never reach paper.** Bundled XLS blanks (the 342н certificate, both sides of the driver certificate) fill their auto-filled fields with yellow (palette colour 13) as a hint for editing on «Шаблоны»; the hint stays in the template. Every free-layout print (legacy and new specs) clears that fill in the output with `_clear_xls_yellow_fill()`, which only zeroes the fill-pattern bits of the yellow XF records in place. In December 2026 the 342н certificate of «Мед-Авто» (centre A prints the bundled blank) came out in yellow stripes. In the same request the clinic asked for «Протокол №» instead of «Протокол ВК №»: the repository blanks say so, and a centre's own copy that still says «Протокол ВК №» is fixed at print time in place (`_drop_prof2_vk_caption()`, same-length string with trailing spaces). `test_xls_print_without_yellow.py` covers both.
 diff --git "a/assets/templates/Centers/center-b/\320\241\320\232\320\232 070 \320\275\320\276\320\262\321\213\320\271 \321\204\320\276\321\200\320\274\320\260\321\202.xls" "b/assets/templates/Centers/center-b/\320\241\320\232\320\232 070 \320\275\320\276\320\262\321\213\320\271 \321\204\320\276\321\200\320\274\320\260\321\202.xls"
 index 903810cf5e43ba83a81756e7896159845e545705..11f4c730680dcdb465d7e293dee2057888d0ddd7 100644
 GIT binary patch
@@ -294,7 +294,7 @@ zTR(-i&;B%w1fE|&^v!MD(0W!ooet06LB!2oNak0pz1CKjX2wuoz%Q*n#lIJD4Nv&W
 PEnM$?DSwQDsw4UfYQMrb
 
 diff --git a/backend/app/services/document_generator.py b/backend/app/services/document_generator.py
-index a65afef..f3828af 100644
+index e9add71..fcc223a 100644
 --- a/backend/app/services/document_generator.py
 +++ b/backend/app/services/document_generator.py
 @@ -3450,6 +3450,72 @@ def _fill_new_gsu_xls_sheet(
