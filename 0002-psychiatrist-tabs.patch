@@ -1,0 +1,132 @@
+From 8f31f9d8384ae33289470ad9d68e066fa6480f89 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 19 Dec 2026 10:56:08 +0000
+Subject: [PATCH] =?UTF-8?q?=D0=9A=D0=B0=D1=80=D1=82=D0=BE=D1=87=D0=BA?=
+ =?UTF-8?q?=D0=B0=20=D0=BF=D1=81=D0=B8=D1=85=D0=B8=D0=B0=D1=82=D1=80=D0=B0?=
+ =?UTF-8?q?:=20=D0=B2=D0=BA=D0=BB=D0=B0=D0=B4=D0=BA=D0=B8=20=D0=BF=D0=B5?=
+ =?UTF-8?q?=D1=80=D0=B5=D0=BA=D0=BB=D1=8E=D1=87=D0=B0=D1=8E=D1=82=D1=81?=
+ =?UTF-8?q?=D1=8F=20=D1=81=D1=80=D0=B0=D0=B7=D1=83?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Клик по вкладке «Психическое состояние», «Алкоголь» или «Диагноз»
+сохранял осмотр на сервер, отмечал его выполненным и открывал карточку
+заново. Пока шло сохранение или если оно не удавалось, вкладка не
+переключалась, и врач оставался на «Анамнезе».
+
+Теперь вкладка переключается на месте, без сохранения. Выбранная
+вкладка пишется в поле tab и сохраняется вместе с карточкой по кнопке
+«Сохранить». Токен кэша doctor-exam-modal.js поднят.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01M4xgPgFDHGoEkZ64mi9igW
+---
+ frontend/public/demo/doctor-exam-modal.js | 30 +++++++++------------
+ frontend/public/demo/index.html           |  2 +-
+ frontend/tests/psychiatrist-tabs.test.mjs | 32 +++++++++++++++++++++++
+ 3 files changed, 45 insertions(+), 19 deletions(-)
+ create mode 100644 frontend/tests/psychiatrist-tabs.test.mjs
+
+diff --git a/frontend/public/demo/doctor-exam-modal.js b/frontend/public/demo/doctor-exam-modal.js
+index 6cfc6d9..a919569 100644
+--- a/frontend/public/demo/doctor-exam-modal.js
++++ b/frontend/public/demo/doctor-exam-modal.js
+@@ -2786,32 +2786,26 @@
+       });
+     }
+ 
++    // Вкладки психиатра переключаются на месте: без сохранения и
++    // перерисовки карточки. Выбранная вкладка уходит в поле "tab" и
++    // сохраняется вместе с карточкой по кнопке "Сохранить".
+     modal.querySelectorAll("[data-psy-tab]").forEach((button) => {
+-      button.addEventListener("click", async () => {
++      button.addEventListener("click", () => {
+         const localForm = modal.querySelector("[data-doctor-exam-form]");
+         if (!localForm) return;
+ 
++        const tabName = button.dataset.psyTab || "Анамнез";
+         const hiddenTabInput = localForm.elements.tab;
+         if (hiddenTabInput) {
+-          hiddenTabInput.value = button.dataset.psyTab || "Анамнез";
++          hiddenTabInput.value = tabName;
+         }
+ 
+-        const doctorRoleId = localForm.dataset.doctorRoleId;
+-        const examId = localForm.dataset.examId;
+-        const template = window.getDoctorTemplate(doctorRoleId);
+-        if (!template) return;
+-
+-        const values = collectFormData(localForm, template);
+-        await window.saveDoctorExam(examId, values);
+-
+-        const state = window.appState?.doctorExamModal;
+-        if (state?.isOpen) {
+-          window.openDoctorExamCard({
+-            clientId: state.clientId,
+-            visitId: state.visitId,
+-            doctorRoleId: state.doctorRoleId,
+-          });
+-        }
++        modal.querySelectorAll("[data-psy-tab]").forEach((tabButton) => {
++          tabButton.classList.toggle("psy-tab--active", tabButton.dataset.psyTab === tabName);
++        });
++        modal.querySelectorAll("[data-psy-panel]").forEach((panel) => {
++          panel.classList.toggle("hidden", panel.dataset.psyPanel !== tabName);
++        });
+       });
+     });
+ 
+diff --git a/frontend/public/demo/index.html b/frontend/public/demo/index.html
+index 6c52bc2..47fca3b 100644
+--- a/frontend/public/demo/index.html
++++ b/frontend/public/demo/index.html
+@@ -104,6 +104,6 @@
+     <script src="./blanks-page.js?v=20261205-driver-duplicate-v1"></script>
+     <script src="./services-page.js?v=20261030-semd-services-group-v1"></script>
+     <script src="./client-modal.js?v=20261213-contract-speed-v1"></script>
+-    <script src="./doctor-exam-modal.js?v=20261207-prof-chairman-labs-v1"></script>
++    <script src="./doctor-exam-modal.js?v=20261219-psy-tabs-v1"></script>
+   </body>
+ </html>
+diff --git a/frontend/tests/psychiatrist-tabs.test.mjs b/frontend/tests/psychiatrist-tabs.test.mjs
+new file mode 100644
+index 0000000..186c219
+--- /dev/null
++++ b/frontend/tests/psychiatrist-tabs.test.mjs
+@@ -0,0 +1,32 @@
++import assert from "node:assert/strict";
++import { readFileSync } from "node:fs";
++import test from "node:test";
++import { fileURLToPath } from "node:url";
++import { dirname, resolve } from "node:path";
++
++const testDir = dirname(fileURLToPath(import.meta.url));
++const modalSource = readFileSync(resolve(testDir, "../public/demo/doctor-exam-modal.js"), "utf8");
++const indexSource = readFileSync(resolve(testDir, "../public/demo/index.html"), "utf8");
++
++function psyTabHandler() {
++  const start = modalSource.indexOf('modal.querySelectorAll("[data-psy-tab]").forEach');
++  assert.ok(start > 0, "обработчик вкладок психиатра не найден");
++  const end = modalSource.indexOf("setTimeout(", start);
++  return modalSource.slice(start, end);
++}
++
++test("вкладки психиатра переключаются на месте, без сохранения и перерисовки", () => {
++  // Раньше клик по вкладке сохранял осмотр на сервер (и отмечал его
++  // выполненным), а потом открывал карточку заново. Пока шло сохранение или
++  // если оно не удавалось, вкладка не переключалась.
++  const handler = psyTabHandler();
++  assert.doesNotMatch(handler, /saveDoctorExam|openDoctorExamCard|async/);
++  assert.match(handler, /\[data-psy-panel\]/);
++  assert.match(handler, /classList\.toggle\("hidden"/);
++  assert.match(handler, /classList\.toggle\("psy-tab--active"/);
++  assert.match(handler, /hiddenTabInput\.value = tabName/);
++});
++
++test("index.html грузит doctor-exam-modal.js с новым токеном кэша", () => {
++  assert.match(indexSource, /doctor-exam-modal\.js\?v=20261219-psy-tabs-v1/);
++});
+-- 
+2.43.0
+
