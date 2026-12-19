@@ -1,0 +1,1016 @@
+From a0127b9cd3df70c048aad50000e873a64c469a19 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 19 Dec 2026 11:16:03 +0000
+Subject: [PATCH] =?UTF-8?q?=D0=9A=D0=B0=D1=80=D1=82=D0=BE=D1=87=D0=BA?=
+ =?UTF-8?q?=D0=B0=20=D0=BF=D1=80=D0=B5=D0=B4=D1=81=D0=B5=D0=B4=D0=B0=D1=82?=
+ =?UTF-8?q?=D0=B5=D0=BB=D1=8F=20=D1=81=D0=BF=D1=80=D0=B0=D0=B2=D0=BA=D0=B8?=
+ =?UTF-8?q?=20342=D0=BD:=20=D0=BD=D0=BE=D0=B2=D1=8B=D0=B9=20=D0=B2=D0=B8?=
+ =?UTF-8?q?=D0=B4,=20=D0=B2=D1=81=D0=B5=20=D0=BF=D0=BE=D0=BB=D1=8F=20?=
+ =?UTF-8?q?=D0=BF=D1=80=D0=B0=D0=B2=D1=8F=D1=82=D1=81=D1=8F?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Карточка «Заключение психиатрической комиссии» по макету: блоки «Пациент»,
+«Работодатель», «Основание», «Медицинские данные», «Решение», внизу статус
+и кнопки «Печать» / «Сохранить». Окно целиком помещается в экран без
+прокрутки (на 1366×768 тоже); растягиваются только поля медданных.
+
+- Все поля редактируются. Пока поле не сохранено, в нём данные из общей
+  карточки клиента (ФИО, дата рождения, пол, организация, должность,
+  направление, пункты вредности) и из осмотра психиатра (жалобы, анамнез,
+  психический статус, диагноз). Сохранённое значение важнее, даже пустое.
+- Новая строка «Перечень выполняемых работ и вредных и (или) опасных
+  производственных факторов», по умолчанию «не имеет».
+- Печать справки берёт значения карточки: ФИО, дату рождения и пол,
+  организацию, подразделение, телефон и email работодателя, ОКВЭД,
+  должность, перечень работ и факторов; решение «Непригоден» печатает
+  «имеет.» вместо «не имеет.». Пустое поле печатается из записи клиента.
+- В шаблон Справка_342н_псих_освид.xls (общий и наборы center-b,
+  center-c) скриптом add_legacy_xls_markers.py вписаны метки пяти новых
+  полей; спецификация Проф2 дополнена ими в конце.
+- Дата рождения в справке печаталась серийным числом Excel — теперь
+  дд.мм.гггг; пол — «мужского/женского пола».
+- Токены кэша styles.css и doctor-exam-modal.js подняты.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01M4xgPd5ATe2e5q49uy8gTw
+---
+ ...0\276\321\201\320\262\320\270\320\264.xls" | Bin 58368 -> 60928 bytes
+ ...0\276\321\201\320\262\320\270\320\264.xls" | Bin 56832 -> 58880 bytes
+ ...0\276\321\201\320\262\320\270\320\264.xls" | Bin 52736 -> 55296 bytes
+ backend/app/services/document_generator.py    |  85 ++++--
+ backend/app/services/new_xls_templates.py     |   9 +
+ backend/tests/test_psych342_certificate.py    |  92 ++++++
+ frontend/public/demo/doctor-exam-modal.js     | 199 +++++++++++++
+ frontend/public/demo/index.html               |   4 +-
+ frontend/public/demo/styles.css               | 270 ++++++++++++++++++
+ .../tests/psych342-chairman-card.test.mjs     | 119 ++++++++
+ frontend/tests/psychiatrist-tabs.test.mjs     |   2 +-
+ 11 files changed, 760 insertions(+), 20 deletions(-)
+ create mode 100644 backend/tests/test_psych342_certificate.py
+ create mode 100644 frontend/tests/psych342-chairman-card.test.mjs
+
+diff --git "a/assets/templates/Centers/center-b/\320\241\320\277\321\200\320\260\320\262\320\272\320\260_342\320\275_\320\277\321\201\320\270\321\205_\320\276\321\201\320\262\320\270\320\264.xls" "b/assets/templates/Centers/center-b/\320\241\320\277\321\200\320\260\320\262\320\272\320\260_342\320\275_\320\277\321\201\320\270\321\205_\320\276\321\201\320\262\320\270\320\264.xls"
+index 24057c788f96028c576fd7e15b7790d74b918564..3ed133c3d950cc887825e49778c04d520538d18d 100644
+GIT binary patch
+delta 524
+zcmZ|K(MwZN90&04xjP$dtQ1)fZaQb!lbBm6nA)bJl9V3iLl7c0w`Mxc@+w5&cImYU
+z_0&JmTj-E+@WG()K||l9=SZ-J9`m741igOm2EE1Q!}*=>`QCH6){e{i?plnBxusZ0
+z&I2f?)`YgjpM=r+PXFz%Yj$@sy{7${c!ReWGu}gp5vYZ1P$$hTq4r+5uUwX$vWITT
+zxV$MN=#x<y<D8@p&PnH7C(MmXz4<n#k;Vk3@c-)PO4S>dL0Ko;WI*?uyNvRF=Yyh2
+z{T^@BedeZc+2~gHiq}0yuYi(U7mD{U_+Ebm@*BX7ZT;iTx3Fka<&{Lrhg#I*4xb=S
+z;p{?qfUEpFVR*P};I5iCVi^8^d6;ih^CmXhnSa4W_9MD}^^#ClNrnOptEB)0h7hfk
+z1`&Xv+E)j(RqB#PSB?5qZt?E%@?qqV)4$3kmx$^2>v^BD-roJN8CgC!Hq=*ja_~}Q
+z)%?$*XNni0R-fz_#OOngk0?!Jl%X@*wjXoN(KtP!37VulIp@<{pVACHqvteBCOPMh
+I)1_4FIap_jtN;K2
+
+delta 285
+zcmZp;!`yI!d4d6B!9+u8mV5>VhK+&i88`oD{9@0vp=<M3M<GR4BcQ16W}aj_8Rq{C
+zMw1V87;paF5yHzQuz-PK%X$Werrnz(r(Kd`<eIFr)n1d2L4ZM$!3_u_fl!9wF9R1)
+zM3y0lfd^>LJ_aEmPYxuzdCyi+M%H}{ehea$?`#g-Y`xuth3OC9<ig!5oGXCJgBa2n
+zf;P|Fy_T6#WV6ryY_3J86gIu7VD$X=|Ns94pjnAPoCL(lK%4@^sX&|t#31<$Ae{-s
+zSwNf(#5q8m3&eRq43hr~#Q!D++E04*gXzwm$-iDzF~(0WeO=F!4pabiAs7Gvp4V9e
+
+diff --git "a/assets/templates/Centers/center-c/\320\241\320\277\321\200\320\260\320\262\320\272\320\260_342\320\275_\320\277\321\201\320\270\321\205_\320\276\321\201\320\262\320\270\320\264.xls" "b/assets/templates/Centers/center-c/\320\241\320\277\321\200\320\260\320\262\320\272\320\260_342\320\275_\320\277\321\201\320\270\321\205_\320\276\321\201\320\262\320\270\320\264.xls"
+index 98d6b5bc6b6601343f9b64c1660e6d2b86e11660..9ba52dc14c63f8a4442ba41ffe94b87692df774e 100644
+GIT binary patch
+delta 512
+zcmZ{fze}4z7{|Z&<`Q@%{y-vV)FhTVs!23ZYHLiW9qg101!=XWYBXxpCKO7cL^?aD
+z=U))ip`xYURIS#*MR1UAf?c{gw1a{O_VxQF;3mh1d!Enpy*qCHhhzTOu^1F{OQA;j
+z4#2m>SD`I&5jFfP`Z8AA;*8LSwR<GoWIn;H`48e1)TdFej^_`BI{DyieIO&Un>>>}
+z@~I4<R|aK>b)0muj@xq`&3`Y&Tl$bi3K>k}{^(vQYWk#C*2*^N(Xspy)s)+QQ25o~
+z@n+qdKM)QJk5#PD={o-mY&vzW@UpT(7Xh^mr1tf%1y{XjQ>UxZL<MTlfahFZ+`#S{
+zF@SddP8cqBP3+3P8A-VBypJc!-p@n_{XVLg59ruho$%X-J(T5;2Ldk;EQR{%4V_vq
+zNaInp`t#+XdBTg6NF%MQH#Qw2r1!QK%;HX9`RvNr{i&|cK8j)W{&&GO!3$8MuTOJg
+v;5ExZGDO~x|CVK?xW6SMWR#4NG#MxMJi~pGOp$4lB{O7}*mIkkr9}5FK#793
+
+delta 320
+zcmZoT!`!fkd4d6B?nFarmK+8KhK+&i88`oD{9@0vq-*n6M<GR4BcQ16W}ajt8Rq{C
+zMw7R67;k>x5yH!5F_VGe&I$&GRa-XuPGghc<^rnQ$DqL=z`#B^VV$CFGlMw8Uj{B9
+zUxFcsfg3E#2jodIxB+1#5XwO1Wr6ZMV0j^+yc|e&^OJR=jI8?@{1`+g&sih8S${(Y
+z3)3II$uqa8aIOF<4`N7T2-<vX%UWhek<BGLdN?;X%-_zq=#avuCpnCs|Nj5~9}6@v
+z4v6D{I01+gfj9|>lYtl{p9-YYfH)n9Gk`b~h_iq=8;C*je}VYl#6a&!kA5(*Y@7V+
+UQ59p%<kH9WJSjj0Kxcvh0Kvsw;s5{u
+
+diff --git "a/assets/templates/Templates/\320\241\320\277\321\200\320\260\320\262\320\272\320\260_342\320\275_\320\277\321\201\320\270\321\205_\320\276\321\201\320\262\320\270\320\264.xls" "b/assets/templates/Templates/\320\241\320\277\321\200\320\260\320\262\320\272\320\260_342\320\275_\320\277\321\201\320\270\321\205_\320\276\321\201\320\262\320\270\320\264.xls"
+index 28f897d4fa73724c538b7dfce0a20e623c0105f1..8800c3eedb1a7bc1b49e483be98b3b682763ce14 100644
+GIT binary patch
+delta 540
+zcmaKo%}X0m6vfZYyaW^svBZt>BMOB=D<+y$QKM<mU1>@2BWkUmF;&{=Mg$QfxK+_k
+z-Nb@o7lm$&eG3-_HzFd~f1s{hxsxu7V8=6~xODO3+<Wf1@4cDDuf}5DSPRL-dN`ma
+z0qiAqMO*Tx&2?_-vlp2v_j9@t{d)9gpt=Q91%Dy^s8p>gqT(u~8mLj#Ok%20MRir?
+zNS-;F>N~%k*_aB#PKQ~)baq2jd+!Z5_T`DQ(Sc7G#sog%q4Y2DI_U~ksvfBt<>v{<
+zV#YJxvb(p%om(1J9kq=#+3(cbv-@_+XIN-5jcmQ=Vga}i9m#eV6}of4)9-*gufHtM
+z7fG#IoQuV-Q3xLbNF&6bATAHPGIqCqImY0nf7?~k58tPPNbA|0Atm<E58-#!ad^Pm
+z50_rrELL)9Zfrd+$m10{kwj7-Zmk$nuM^*PJ?8XkYUfAr^XWfV@1A*eIw!s6%<rsc
+zm}kJJuTI{|Kqt#C(oK3ulKi(UtB=}G-jM<Fo(z&9V$VmYqhySv$T&%p55%6^T(2j3
+FZUDrsfwuqv
+
+delta 284
+zcmZqJz}zs0d4d6B>O@0nmJ|jChK+&i88`oDyk*an*0uSzW1b?bF;G;0vtRNiY3Bb7
+zMw81rj5lxW2;t@Gn!vy?VJ-th*0Rm~(`tAbc_#NPw$<Fnz{McIAkB~tgfa|&!8}=p
+z6b3$^DG)h%u$;nXwk6Drtos<m7(^z=Et1@9yz~z<<GINOD^)q?F!(TpFhnr;Y>r#m
+z%giXT`OTX3Y>T!iY`W&d==tye|No&t!@__#9Ec-;I1-4XfH)e6LGrOcIu3~Afj9w(
+u6M;Ahh?9XBB>xwP|4j_co^<60)4t`Ce_g3!44GVdwVo#ir~v4EFaQATMOG64
+
+diff --git a/backend/app/services/document_generator.py b/backend/app/services/document_generator.py
+index de0a721..61cd3cb 100644
+--- a/backend/app/services/document_generator.py
++++ b/backend/app/services/document_generator.py
+@@ -2551,39 +2551,90 @@ def _fill_chod_xls_sheet(
+     )
+ 
+ 
++def _psych342_sex_phrase(value: str) -> str:
++    """«мужского пола» / «женского пола» для строки о дате рождения справки 342н."""
++    text = str(value or "").strip()
++    lowered = text.casefold()
++    if lowered.startswith("муж") or lowered in {"m", "male"}:
++        return "мужского пола"
++    if lowered.startswith("жен") or lowered in {"f", "female"}:
++        return "женского пола"
++    return f"{text} пола" if text else ""
++
++
+ def _fill_prof2_xls_sheet(
+     source_sheet,
+     target_sheet,
+     context: dict[str, str],
+     client: Client,
+     encounter: Encounter | None,
++    exams_by_role: dict[str, DoctorExam] | None = None,
+ ) -> None:
++    """Справка 342н (лист «Проф2»). Председатель правит в своей карточке все поля
++    справки; пустое поле карточки печатается из записи клиента, как раньше."""
++    chairman = (exams_by_role or {}).get("chairman")
++    card = (chairman.fields_json or {}) if chairman else {}
++
++    def card_value(key: str) -> str:
++        return _first_field_value(card, key)
++
+     issue_date = encounter.encounter_date if encounter else date.today()
+-    birth_date = _xls_excel_date(client.birth_date)
++    client_birth_date = (
++        client.birth_date.strftime("%d.%m.%Y")
++        if client.birth_date and client.birth_date > date(1900, 1, 1)
++        else ""
++    )
++    birth_date = card_value("psych342BirthDate") or client_birth_date
++    if birth_date == "01.01.1900":
++        birth_date = ""
++    sex_phrase = _psych342_sex_phrase(
++        card_value("psych342Sex") or context.get("SexFull") or context.get("SexCalc", "")
++    )
+     birth_and_sex = " ".join(
+         part
+         for part in [
+             f"{birth_date} года рождения," if birth_date else "",
+-            f"{context.get('SexCalc', '')} пола," if context.get("SexCalc") else "",
++            f"{sex_phrase}," if sex_phrase else "",
+             "зарегистрированному по адресу:",
+         ]
+         if part
+     )
+-    _write_xls_pairs(
+-        target_sheet,
+-        source_sheet,
+-        [
+-            ((4, 29), _xls_excel_date(issue_date)),
+-            ((8, 6), context.get("ClientCalc", "")),
+-            ((10, 1), birth_and_sex),
+-            ((11, 1), context.get("AddressCalc", "")),
+-            ((14, 10), context.get("CompanyName", "")),
+-            ((21, 17), _xls_excel_date(issue_date)),
+-            ((28, 1), _first_non_empty(context.get("Post"), context.get("PositionApplied"))),
+-            ((30, 1), _first_non_empty(context.get("Harmfulness"), context.get("Services"))),
+-            ((39, 2), _xls_excel_date(issue_date)),
+-        ],
++    company = card_value("psych342Organization") or context.get("CompanyName", "")
++    position = card_value("psych342Position") or _first_non_empty(
++        context.get("Post"), context.get("PositionApplied")
+     )
++    if position == "не указано":
++        position = ""
++    # «Перечень выполняемых работ и вредных и (или) опасных производственных
++    # факторов»: в новой карточке по умолчанию «не имеет». В карточке, где этого
++    # поля ещё нет, печатаем, как раньше, вредности клиента.
++    if "psych342WorkFactors" in card:
++        work_factors = card_value("psych342WorkFactors")
++    else:
++        work_factors = _first_non_empty(context.get("Harmfulness"), context.get("Services"))
++    pairs = [
++        ((4, 29), _xls_excel_date(issue_date)),
++        ((8, 6), card_value("psych342PatientName") or context.get("ClientCalc", "")),
++        ((10, 1), birth_and_sex),
++        ((11, 1), context.get("AddressCalc", "")),
++        ((14, 10), company),
++        ((21, 17), _xls_excel_date(issue_date)),
++        ((28, 1), position),
++        ((30, 1), work_factors),
++        ((39, 2), _xls_excel_date(issue_date)),
++    ]
++    # Эти клетки — поля шаблона: пустое поле печатается так, как стояло в бланке
++    # («-» в подразделении, «не имеет.» в конце фразы о противопоказаниях).
++    pairs += [
++        ((16, 6), card_value("psych342Department") or "-"),
++        ((16, 27), card_value("psych342EmployerPhone")),
++        ((16, 31), card_value("psych342EmployerEmail")),
++        ((20, 1), card_value("psych342Okved")),
++        # «…противопоказаний к работе в должности … не имеет.» — при решении
++        # «Непригоден» противопоказания есть.
++        ((35, 29), "имеет." if card_value("psych342Decision") == "Непригоден" else "не имеет."),
++    ]
++    _write_xls_pairs(target_sheet, source_sheet, pairs)
+ 
+ 
+ def _health_group_mark(value: object) -> str:
+@@ -5737,7 +5788,7 @@ def _generate_unpreserved_runtime_xls(
+ 
+     source_sheet, target_sheet, _ = _sheet_pair(source_book, target_book, "Проф2")
+     if source_sheet and target_sheet:
+-        _fill_prof2_xls_sheet(source_sheet, target_sheet, context, client, encounter)
++        _fill_prof2_xls_sheet(source_sheet, target_sheet, context, client, encounter, exams_by_role)
+ 
+     source_sheet, target_sheet, _ = _sheet_pair(source_book, target_book, "ПРОФОСМОТР")
+     if source_sheet and target_sheet:
+diff --git a/backend/app/services/new_xls_templates.py b/backend/app/services/new_xls_templates.py
+index d6bfe53..109fac6 100644
+--- a/backend/app/services/new_xls_templates.py
++++ b/backend/app/services/new_xls_templates.py
+@@ -682,6 +682,10 @@ _PROF2_FIELDS = _legacy_fields(
+         ("reference_date", (4, 29)), ("patient_name", (8, 6)), ("birth_and_sex", (10, 1)),
+         ("address", (11, 1)), ("company", (14, 10)), ("examination_date", (21, 17)),
+         ("position", (28, 1)), ("harmfulness", (30, 1)), ("signature_date", (39, 2)),
++        # Поля карточки председателя 342н. Стоят в конце: метки прежних полей
++        # пронумерованы по их месту в спецификации.
++        ("department", (16, 6)), ("employer_phone", (16, 27)), ("employer_email", (16, 31)),
++        ("okved", (20, 1)), ("contraindications", (35, 29)),
+     ),
+ )
+ 
+@@ -852,6 +856,11 @@ _PROF2_LABELS = {
+     "position": "Должность",
+     "harmfulness": "Вредности",
+     "signature_date": "Дата подписи",
++    "department": "Подразделение",
++    "employer_phone": "Телефон работодателя",
++    "employer_email": "Email работодателя",
++    "okved": "ОКВЭД",
++    "contraindications": "Противопоказания",
+ }
+ 
+ _PROF_CONCLUSION_29N_LABELS = {
+diff --git a/backend/tests/test_psych342_certificate.py b/backend/tests/test_psych342_certificate.py
+new file mode 100644
+index 0000000..3b80ce3
+--- /dev/null
++++ b/backend/tests/test_psych342_certificate.py
+@@ -0,0 +1,92 @@
++"""Справка 342н печатает то, что председатель вписал в свою карточку."""
++from __future__ import annotations
++
++from datetime import date
++from pathlib import Path
++from types import SimpleNamespace
++import sys
++import tempfile
++import unittest
++
++import xlrd
++
++sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
++
++import app.models  # noqa: F401,E402
++from app.models.doctor_exam import DoctorExam  # noqa: E402
++from app.services.document_generator import _generate_runtime_xls  # noqa: E402
++from app.services.new_xls_templates import strip_new_xls_placeholder_padding  # noqa: E402
++
++TEMPLATE = Path(__file__).resolve().parents[2] / "assets" / "templates" / "Templates" / "Справка_342н_псих_освид.xls"
++
++
++class Psych342CertificateTests(unittest.TestCase):
++    def setUp(self) -> None:
++        self.client = SimpleNamespace(birth_date=date(1988, 5, 15), admission_category="", indications="", legacy_payload_json={})
++        self.encounter = SimpleNamespace(encounter_date=date(2026, 12, 19))
++        self.context = {
++            "ClientCalc": "Иванов Иван Иванович",
++            "SexCalc": "муж",
++            "SexFull": "мужской",
++            "AddressCalc": "г. Санкт-Петербург, Невский пр., д. 1",
++            "CompanyName": "ООО Клиент",
++            "Post": "Слесарь",
++            "Harmfulness": "П. 4 приказа 342н",
++            "Services": "псих освид",
++        }
++
++    def generate(self, chairman_fields=None):
++        exams = []
++        if chairman_fields is not None:
++            exams.append(DoctorExam(
++                doctor_role_id="chairman", fields_json=chairman_fields, doctor_name="", is_completed=True,
++            ))
++        with tempfile.TemporaryDirectory() as directory:
++            output = Path(directory) / "out.xls"
++            _generate_runtime_xls(TEMPLATE, output, self.context, self.client, self.encounter, {"exams": exams})
++            sheet = xlrd.open_workbook(str(output)).sheet_by_name("Проф2")
++            return lambda row, col: strip_new_xls_placeholder_padding(sheet.cell_value(row, col))
++
++    def test_without_card_prints_client_data(self):
++        cell = self.generate()
++        self.assertEqual(cell(8, 6), "Иванов Иван Иванович")
++        self.assertEqual(cell(10, 1), "15.05.1988 года рождения, мужского пола, зарегистрированному по адресу:")
++        self.assertEqual(cell(14, 10), "ООО Клиент")
++        self.assertEqual(cell(28, 1), "Слесарь")
++        self.assertEqual(cell(30, 1), "П. 4 приказа 342н")
++        self.assertEqual(cell(35, 29), "не имеет.")
++
++    def test_card_values_are_printed(self):
++        cell = self.generate({
++            "psych342PatientName": "Петров Пётр Петрович",
++            "psych342BirthDate": "01.02.1990",
++            "psych342Sex": "Женский",
++            "psych342Organization": "ООО «Предприятие»",
++            "psych342Department": "Транспортный отдел",
++            "psych342Position": "Водитель",
++            "psych342Okved": "49.41",
++            "psych342EmployerPhone": "+7 812 000-00-00",
++            "psych342EmployerEmail": "hr@example.ru",
++            "psych342WorkFactors": "не имеет",
++            "psych342Decision": "Пригоден",
++        })
++        self.assertEqual(cell(8, 6), "Петров Пётр Петрович")
++        self.assertEqual(cell(10, 1), "01.02.1990 года рождения, женского пола, зарегистрированному по адресу:")
++        self.assertEqual(cell(14, 10), "ООО «Предприятие»")
++        self.assertEqual(cell(16, 6), "Транспортный отдел")
++        self.assertEqual(cell(16, 27), "+7 812 000-00-00")
++        self.assertEqual(cell(16, 31), "hr@example.ru")
++        self.assertEqual(cell(20, 1), "49.41")
++        self.assertEqual(cell(28, 1), "Водитель")
++        self.assertEqual(cell(30, 1), "не имеет")
++        self.assertEqual(cell(35, 29), "не имеет.")
++
++    def test_unfit_decision_prints_has_contraindications(self):
++        cell = self.generate({"psych342Decision": "Непригоден", "psych342WorkFactors": ""})
++        self.assertEqual(cell(35, 29), "имеет.")
++        self.assertEqual(cell(30, 1), "")
++        self.assertEqual(cell(16, 6), "-")
++
++
++if __name__ == "__main__":
++    unittest.main()
+diff --git a/frontend/public/demo/doctor-exam-modal.js b/frontend/public/demo/doctor-exam-modal.js
+index a919569..bd13e1b 100644
+--- a/frontend/public/demo/doctor-exam-modal.js
++++ b/frontend/public/demo/doctor-exam-modal.js
+@@ -1329,6 +1329,202 @@
+     `;
+   }
+ 
++  // Справка 342н (заключение врачебной психиатрической комиссии). Окно целиком
++  // помещается в экран без прокрутки. Все поля правятся; пока поле не сохранено,
++  // в нём стоит значение из карточки клиента или из осмотра психиатра.
++  const PSYCH342_WORK_FACTORS_DEFAULT = "не имеет";
++
++  function psych342SexLabel(value) {
++    const text = String(value || "").trim().toLowerCase();
++    if (text.startsWith("м") || text === "male") return "Мужской";
++    if (text.startsWith("ж") || text === "f" || text === "female") return "Женский";
++    return String(value || "").trim();
++  }
++
++  function psych342PsychiatristDefaults(exam) {
++    const psychiatristExam = window.getDoctorExam?.(exam.clientId, exam.visitId, "psychiatrist") || null;
++    const psych = psychiatristExam?.fields || {};
++    const join = (parts) => parts.filter(([, value]) => String(value ?? "").trim())
++      .map(([label, value]) => (label ? `${label} ${String(value).trim()}` : String(value).trim()))
++      .join(", ");
++    const anamnesis = join([
++      ["наследственность", psych.anamnesisHeredity],
++      ["перенесенные травмы, заболевания:", psych.anamnesisDiseases],
++    ]);
++    const mental = [
++      join([
++        ["ориентировка", psych.mentalOrientation],
++        ["настроение", psych.mentalMood],
++        ["на вопросы отвечает", psych.mentalAnswers],
++        ["галлюцинации", psych.mentalHallucinations],
++        ["память", psych.mentalMemory],
++        ["интеллект", psych.mentalIntellect],
++      ]),
++      String(psych.mentalNote ?? "").trim(),
++    ].filter(Boolean).join(". ");
++    const capitalize = (text) => (text ? text.charAt(0).toUpperCase() + text.slice(1) : "");
++    return {
++      psych342Complaints: capitalize(String(psych.complaints ?? "").trim()),
++      psych342Anamnesis: capitalize(anamnesis),
++      psych342MentalStatus: capitalize(mental),
++      psych342ExamResults: String(psych.diagnosisShort ?? "").trim(),
++    };
++  }
++
++  function renderPsych342ChairmanClassic(template, exam, client, chairmanInfo) {
++    const fields = exam.fields || {};
++    const rawClient = client?.rawApiClient || {};
++    const placeholderBirthDate = "01.01.1900";
++    const clientBirthDate = client?.birthDate || window.formatApiDate?.(rawClient.birth_date) || "";
++    const referenceNumber = String(client?.referenceNumber || rawClient.reference_number || "").trim();
++    const visitDate = window.formatApiDate?.(client?.encounterDate) || "";
++    const psychiatristDefaults = psych342PsychiatristDefaults(exam);
++    const defaults = {
++      psych342PatientName: client?.fullName || client?.name || client?.fio || "",
++      psych342BirthDate: clientBirthDate === placeholderBirthDate ? "" : clientBirthDate,
++      psych342Sex: psych342SexLabel(client?.sex || rawClient.sex),
++      psych342Organization: client?.workPlace || rawClient.work_place || rawClient.organization || "",
++      psych342Department: "",
++      psych342Position: client?.profession || rawClient.profession || "",
++      psych342Okved: "",
++      psych342EmployerPhone: "",
++      psych342EmployerEmail: "",
++      psych342Referral: referenceNumber
++        ? `Направление № ${referenceNumber}${visitDate ? ` от ${visitDate}` : ""}`
++        : "",
++      psych342ActivityType: String(fields.medicalRequirements || rawClient.indications || "").trim(),
++      psych342WorkFactors: PSYCH342_WORK_FACTORS_DEFAULT,
++      ...psychiatristDefaults,
++      psych342Decision: "",
++      psych342Justification: "",
++    };
++    // Сохранённое поле (даже пустое) важнее значения по умолчанию.
++    const value = (key) => String(Object.hasOwn(fields, key) && fields[key] != null ? fields[key] : defaults[key] ?? "");
++    const input = (key, label, options = {}) => `
++      <label class="psych342-field ${escapeHtml(options.className || "")}">
++        <span>${escapeHtml(label)}</span>
++        <input
++          class="psych342-input"
++          type="text"
++          name="${key}"
++          value="${escapeHtml(value(key))}"
++          placeholder="${escapeHtml(options.placeholder || "—")}"
++          ${options.dateMask ? "data-date-mask" : ""}
++        />
++      </label>
++    `;
++    const textarea = (key, label, placeholder, className = "") => `
++      <label class="psych342-field psych342-field--grow ${escapeHtml(className)}">
++        <span>${escapeHtml(label)}</span>
++        <textarea class="psych342-textarea" name="${key}" placeholder="${escapeHtml(placeholder)}">${escapeHtml(value(key))}</textarea>
++      </label>
++    `;
++    const sexValue = value("psych342Sex");
++    const sexOptions = ["", "Мужской", "Женский"];
++    if (sexValue && !sexOptions.includes(sexValue)) sexOptions.push(sexValue);
++    const decision = value("psych342Decision");
++    const decisionOption = (option) => `
++      <label class="psych342-decision${decision === option ? " psych342-decision--on" : ""}">
++        <input type="radio" name="psych342Decision" value="${option}" ${decision === option ? "checked" : ""} />
++        <span>${option}</span>
++      </label>
++    `;
++    const status = exam.status === "completed" || exam.isCompleted ? "Сохранено" : "Черновик";
++    const icon = (path) => `<svg class="psych342-icon" viewBox="0 0 24 24" aria-hidden="true">${path}</svg>`;
++
++    return `
++      <div class="doctor-classic-backdrop" data-doctor-exam-modal>
++        <div class="chairman-window psych342-chairman-window">
++          <div class="doctor-classic-titlebar">
++            <div class="doctor-classic-title doctor-classic-title--stacked">
++              <span>Заключение психиатрической комиссии</span>
++              <small>Обязательное психиатрическое освидетельствование · ${escapeHtml(chairmanInfo.templateName || "Справка 342н")}</small>
++            </div>
++            <button type="button" class="doctor-classic-close" data-doctor-exam-close>×</button>
++          </div>
++
++          <form
++            class="chairman-form chairman-form--psych342 psych342-chairman-form"
++            data-doctor-exam-form
++            data-exam-id="${escapeHtml(exam.id)}"
++            data-doctor-role-id="${escapeHtml(template.id)}"
++            data-chairman-form-type="psych342"
++          >
++            <div class="psych342-grid">
++              <section class="psych342-card psych342-card--patient">
++                <h3>${icon('<circle cx="12" cy="8" r="4"/><path d="M4 21c0-4 4-6 8-6s8 2 8 6"/>')}Пациент</h3>
++                <div class="psych342-fields psych342-fields--patient">
++                  ${input("psych342PatientName", "ФИО", { className: "psych342-field--wide" })}
++                  ${input("psych342BirthDate", "Дата рождения", { dateMask: true, placeholder: "дд.мм.гггг" })}
++                  <label class="psych342-field">
++                    <span>Пол</span>
++                    <select class="psych342-input" name="psych342Sex">
++                      ${sexOptions.map((option) => `<option value="${escapeHtml(option)}" ${option === sexValue ? "selected" : ""}>${escapeHtml(option || "—")}</option>`).join("")}
++                    </select>
++                  </label>
++                </div>
++              </section>
++
++              <section class="psych342-card psych342-card--employer">
++                <h3>${icon('<rect x="4" y="3" width="16" height="18" rx="1"/><path d="M9 7h2M13 7h2M9 11h2M13 11h2M10 21v-4h4v4"/>')}Работодатель</h3>
++                <div class="psych342-fields psych342-fields--employer">
++                  ${input("psych342Organization", "Организация")}
++                  ${input("psych342Department", "Подразделение")}
++                  ${input("psych342Position", "Должность")}
++                  ${input("psych342Okved", "ОКВЭД")}
++                  ${input("psych342EmployerPhone", "Телефон")}
++                  ${input("psych342EmployerEmail", "Электронная почта")}
++                </div>
++              </section>
++
++              <section class="psych342-card psych342-card--basis">
++                <h3>${icon('<path d="M6 3h8l4 4v14H6z"/><path d="M9 12h6M9 16h6"/>')}Основание</h3>
++                <div class="psych342-fields psych342-fields--basis">
++                  ${input("psych342Referral", "Направление работодателя", { placeholder: "Направление № … от …" })}
++                  <label class="psych342-field">
++                    <span>Вид деятельности по приказу № 342н</span>
++                    <textarea class="psych342-textarea psych342-textarea--short" name="psych342ActivityType" placeholder="П. … Вид деятельности">${escapeHtml(value("psych342ActivityType"))}</textarea>
++                  </label>
++                  ${input("psych342WorkFactors", "Перечень выполняемых работ и вредных и (или) опасных производственных факторов", {
++                    className: "psych342-field--wide",
++                    placeholder: PSYCH342_WORK_FACTORS_DEFAULT,
++                  })}
++                </div>
++              </section>
++
++              <section class="psych342-card psych342-card--medical">
++                <h3>${icon('<rect x="5" y="4" width="14" height="17" rx="1"/><path d="M9 4V2h6v2M9 10h6M9 14h6M9 18h3"/>')}Медицинские данные</h3>
++                <div class="psych342-fields psych342-fields--medical">
++                  ${textarea("psych342Complaints", "Жалобы", "Данные осмотра психиатра")}
++                  ${textarea("psych342Anamnesis", "Анамнез", "Данные осмотра психиатра")}
++                  ${textarea("psych342MentalStatus", "Психический статус", "Данные осмотра психиатра")}
++                  ${textarea("psych342ExamResults", "Результаты обследования", "Результаты обследования")}
++                </div>
++              </section>
++
++              <section class="psych342-card psych342-card--decision">
++                <h3>${icon('<rect x="5" y="4" width="14" height="17" rx="1"/><path d="M9 4V2h6v2M9 13l2 2 4-4"/>')}Решение</h3>
++                <div class="psych342-decision-title">Пригодность к указанному виду деятельности</div>
++                <div class="psych342-decisions" data-psych342-decisions>
++                  ${decisionOption("Пригоден")}
++                  ${decisionOption("Непригоден")}
++                </div>
++                ${textarea("psych342Justification", "Медицинское обоснование", "Введите обоснование решения комиссии")}
++              </section>
++            </div>
++
++            <div class="psych342-footer">
++              <span class="psych342-status">${status}</span>
++              <div class="chairman-actions psych342-actions">
++                <button type="submit" class="chairman-action-btn psych342-save">Сохранить</button>
++              </div>
++            </div>
++          </form>
++        </div>
++      </div>
++    `;
++  }
++
+   // Справка 095/у: в карточке только то, что печатается в самой справке. Печатать надо
+   // ровно то, что видно на экране, поэтому дату рождения берём у клиента и не даём править.
+   function renderCertificate095ChairmanClassic(template, exam, client, chairmanInfo) {
+@@ -1683,6 +1879,9 @@
+     if (chairmanType === "prof") {
+       return renderProfChairmanClassic(template, exam, client, chairmanInfo);
+     }
++    if (chairmanType === "psych342") {
++      return renderPsych342ChairmanClassic(template, exam, client, chairmanInfo);
++    }
+     const keepEkgFieldsManual = ["lmk", "prof"].includes(chairmanType);
+     const ekgValue = emptyLegacyValue(fields.ekg, ['Медицинский центр ООО "ЦМО "ЮЛМЕД" ЭКГ от 07.04.2025']);
+     const examDateValue = fields.examDate ?? "";
+diff --git a/frontend/public/demo/index.html b/frontend/public/demo/index.html
+index b59687a..bfef483 100644
+--- a/frontend/public/demo/index.html
++++ b/frontend/public/demo/index.html
+@@ -4,7 +4,7 @@
+     <meta charset="UTF-8" />
+     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+     <title>MedCenters Demo</title>
+-    <link rel="stylesheet" href="./styles.css?v=20261207-prof-chairman-labs-v1" />
++    <link rel="stylesheet" href="./styles.css?v=20261219-psych342-card-v1" />
+   </head>
+   <body>
+     <div class="app-shell">
+@@ -104,6 +104,6 @@
+     <script src="./blanks-page.js?v=20261205-driver-duplicate-v1"></script>
+     <script src="./services-page.js?v=20261030-semd-services-group-v1"></script>
+     <script src="./client-modal.js?v=20261213-contract-speed-v1"></script>
+-    <script src="./doctor-exam-modal.js?v=20261219-psy-tabs-v1"></script>
++    <script src="./doctor-exam-modal.js?v=20261219-psych342-card-v1"></script>
+   </body>
+ </html>
+diff --git a/frontend/public/demo/styles.css b/frontend/public/demo/styles.css
+index 2aa01d9..2b2b5f4 100644
+--- a/frontend/public/demo/styles.css
++++ b/frontend/public/demo/styles.css
+@@ -8542,3 +8542,273 @@ table.wst-marks__table td:last-child,
+     grid-template-columns: 1fr;
+   }
+ }
++
++/* Справка 342н: заключение психиатрической комиссии. Окно целиком помещается
++   в экран: прокрутки нет, растягиваются только поля медицинских данных. */
++.psych342-chairman-window {
++  display: flex;
++  flex-direction: column;
++  width: min(1240px, 97vw);
++  height: min(900px, calc(100vh - 24px));
++  max-height: calc(100vh - 24px);
++  overflow: hidden;
++  background: #f3f6f9;
++}
++
++.psych342-chairman-window .doctor-classic-titlebar {
++  flex: 0 0 auto;
++  padding: 10px 16px;
++}
++
++.psych342-chairman-form {
++  display: flex;
++  flex: 1 1 auto;
++  flex-direction: column;
++  min-height: 0;
++  padding: 12px 14px 0;
++  color: #1d2b36;
++  font-size: 13px;
++}
++
++.psych342-grid {
++  display: grid;
++  flex: 1 1 auto;
++  min-height: 0;
++  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
++  grid-template-rows: auto auto minmax(0, 1fr);
++  grid-template-areas:
++    "patient employer"
++    "basis basis"
++    "medical decision";
++  gap: 10px;
++}
++
++.psych342-card {
++  display: flex;
++  flex-direction: column;
++  min-height: 0;
++  min-width: 0;
++  padding: 10px 14px 12px;
++  border: 1px solid #dde4ec;
++  border-radius: 10px;
++  background: #fff;
++}
++
++.psych342-card h3 {
++  display: flex;
++  align-items: center;
++  gap: 8px;
++  margin: 0 0 6px;
++  color: #111c26;
++  font-size: 14px;
++  font-weight: 800;
++}
++
++.psych342-icon {
++  width: 16px;
++  height: 16px;
++  fill: none;
++  stroke: currentColor;
++  stroke-width: 1.8;
++  stroke-linecap: round;
++  stroke-linejoin: round;
++}
++
++.psych342-card--patient { grid-area: patient; }
++.psych342-card--employer { grid-area: employer; }
++.psych342-card--basis { grid-area: basis; }
++.psych342-card--medical { grid-area: medical; }
++.psych342-card--decision { grid-area: decision; }
++
++.psych342-fields {
++  display: grid;
++  gap: 6px 10px;
++  min-height: 0;
++}
++
++.psych342-fields--patient {
++  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
++}
++
++.psych342-fields--employer {
++  grid-template-columns: repeat(3, minmax(0, 1fr));
++}
++
++.psych342-fields--basis {
++  grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr);
++  align-items: start;
++}
++
++.psych342-fields--medical {
++  flex: 1 1 auto;
++  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
++  grid-template-rows: minmax(0, 1fr) minmax(0, 1fr);
++}
++
++.psych342-field {
++  display: flex;
++  flex-direction: column;
++  gap: 3px;
++  min-width: 0;
++  min-height: 0;
++}
++
++.psych342-field--wide {
++  grid-column: 1 / -1;
++}
++
++.psych342-field--grow {
++  flex: 1 1 auto;
++}
++
++.psych342-field > span,
++.psych342-decision-title {
++  overflow: hidden;
++  color: #5c6b78;
++  font-size: 12px;
++  text-overflow: ellipsis;
++  white-space: nowrap;
++}
++
++.psych342-input,
++.psych342-textarea {
++  box-sizing: border-box;
++  width: 100%;
++  min-width: 0;
++  border: 1px solid #d6dee7;
++  border-radius: 7px;
++  padding: 6px 9px;
++  background: #f7f9fb;
++  color: #111c26;
++  font: inherit;
++  font-size: 14px;
++}
++
++.psych342-input {
++  height: 32px;
++}
++
++.psych342-textarea {
++  flex: 1 1 auto;
++  min-height: 38px;
++  resize: none;
++  line-height: 1.3;
++}
++
++.psych342-textarea--short {
++  flex: 0 0 auto;
++  height: 32px;
++  min-height: 32px;
++  resize: vertical;
++}
++
++.psych342-input:focus,
++.psych342-textarea:focus {
++  border-color: #2563a6;
++  outline: 2px solid rgba(37, 99, 166, 0.18);
++  background: #fff;
++}
++
++.psych342-input::placeholder,
++.psych342-textarea::placeholder {
++  color: #9aa6b2;
++}
++
++.psych342-decisions {
++  display: grid;
++  grid-template-columns: 1fr 1fr;
++  gap: 8px;
++  margin: 4px 0 8px;
++}
++
++.psych342-decision {
++  display: flex;
++  align-items: center;
++  gap: 8px;
++  height: 38px;
++  padding: 0 12px;
++  border: 1px solid #d6dee7;
++  border-radius: 8px;
++  background: #f7f9fb;
++  cursor: pointer;
++  font-size: 14px;
++}
++
++.psych342-decision:has(input:checked),
++.psych342-decision--on {
++  border-color: #2563a6;
++  background: #eaf2fb;
++  font-weight: 700;
++}
++
++.psych342-decision:has(input[value="Непригоден"]:checked) {
++  border-color: #b4372f;
++  background: #fbeceb;
++  color: #8f241d;
++}
++
++.psych342-footer {
++  display: flex;
++  flex: 0 0 auto;
++  align-items: center;
++  justify-content: space-between;
++  gap: 12px;
++  margin: 10px -14px 0;
++  padding: 10px 16px;
++  border-top: 1px solid #dde4ec;
++  background: #fff;
++}
++
++.psych342-status {
++  color: #5c6b78;
++  font-size: 13px;
++}
++
++.psych342-actions.chairman-actions {
++  margin-top: 0;
++}
++
++.psych342-actions .chairman-action-btn {
++  min-width: 128px;
++  min-height: 40px;
++  border-color: #d6dee7;
++  background: #fff;
++  color: #111c26;
++}
++
++.psych342-actions .chairman-action-btn.psych342-save {
++  border-color: #2563a6;
++  background: #2563a6;
++  color: #fff;
++}
++
++.psych342-actions .chairman-action-btn.psych342-save:hover:not(:disabled) {
++  background: #1d528c;
++}
++
++/* Низкий экран: лучше прокрутка внутри формы, чем обрезанные поля. */
++@media (max-height: 640px) {
++  .psych342-chairman-form {
++    overflow: auto;
++  }
++
++  .psych342-grid {
++    grid-template-rows: auto auto minmax(260px, 1fr);
++  }
++}
++
++@media (max-width: 860px) {
++  .psych342-chairman-form {
++    overflow: auto;
++  }
++
++  .psych342-grid {
++    grid-template-columns: minmax(0, 1fr);
++    grid-template-rows: none;
++    grid-template-areas: "patient" "employer" "basis" "medical" "decision";
++  }
++
++  .psych342-fields--medical {
++    grid-template-rows: repeat(2, minmax(90px, auto));
++  }
++}
+diff --git a/frontend/tests/psych342-chairman-card.test.mjs b/frontend/tests/psych342-chairman-card.test.mjs
+new file mode 100644
+index 0000000..121c5c8
+--- /dev/null
++++ b/frontend/tests/psych342-chairman-card.test.mjs
+@@ -0,0 +1,119 @@
++import assert from "node:assert/strict";
++import { readFileSync } from "node:fs";
++import test from "node:test";
++import vm from "node:vm";
++import { fileURLToPath } from "node:url";
++import { dirname, resolve } from "node:path";
++
++const testDir = dirname(fileURLToPath(import.meta.url));
++const modalSource = readFileSync(resolve(testDir, "../public/demo/doctor-exam-modal.js"), "utf8");
++const stylesSource = readFileSync(resolve(testDir, "../public/demo/styles.css"), "utf8");
++const indexSource = readFileSync(resolve(testDir, "../public/demo/index.html"), "utf8");
++
++const CLIENT = {
++  id: 7,
++  fullName: "Иванов Иван Иванович",
++  birthDate: "15.05.1988",
++  sex: "муж",
++  workPlace: "ООО «Предприятие»",
++  profession: "Водитель",
++  referenceNumber: "128",
++  encounterDate: "2026-12-19",
++  rawApiClient: { indications: "П. 1. Деятельность, связанная с управлением транспортными средствами" },
++};
++
++function renderCard({ fields = {}, psychiatristFields = null } = {}) {
++  const window = {
++    appState: { doctorExamModal: { isOpen: true, clientId: 7, visitId: "visit-1", doctorRoleId: "chairman" } },
++    getDoctorTemplate: () => ({ id: "chairman", name: "Председатель", layout: "chairmanClassic", fields: [] }),
++    getDoctorExam: (clientId, visitId, role) => {
++      if (role === "psychiatrist") return psychiatristFields ? { id: "psy", fields: psychiatristFields } : null;
++      return { id: "exam-1", clientId: 7, visitId: "visit-1", fields };
++    },
++    getClientPool: () => [CLIENT],
++    getChairmanFormInfo: () => ({ type: "psych342", label: "Председатель: справка 342н", templateName: "Справка 342н" }),
++    formatApiDate: (value) => (value === "2026-12-19" ? "19.12.2026" : ""),
++  };
++  const context = vm.createContext({
++    window,
++    document: { addEventListener() {}, querySelector: () => null, querySelectorAll: () => [] },
++    setTimeout: () => 0,
++  });
++  vm.runInContext(modalSource, context);
++  return window.renderDoctorExamModal();
++}
++
++function control(html, name) {
++  const match = html.match(new RegExp(`<(input|textarea|select)[^>]*name="${name}"[^>]*>([\\s\\S]*?</(textarea|select)>)?`));
++  return match?.[0] || "";
++}
++
++test("карточка 342н: свой вид, данные клиента подтянуты в поля", () => {
++  const html = renderCard();
++  assert.ok(html.includes("Заключение психиатрической комиссии"));
++  assert.ok(html.includes('data-chairman-form-type="psych342"'));
++  assert.match(control(html, "psych342PatientName"), /value="Иванов Иван Иванович"/);
++  assert.match(control(html, "psych342BirthDate"), /value="15\.05\.1988"/);
++  assert.match(control(html, "psych342Sex"), /<option value="Мужской" selected>/);
++  assert.match(control(html, "psych342Organization"), /value="ООО «Предприятие»"/);
++  assert.match(control(html, "psych342Position"), /value="Водитель"/);
++  assert.match(control(html, "psych342Referral"), /value="Направление № 128 от 19\.12\.2026"/);
++  assert.match(control(html, "psych342ActivityType"), /управлением транспортными средствами<\/textarea>/);
++});
++
++test("карточка 342н: все поля правятся, ни одно не только для чтения", () => {
++  const html = renderCard();
++  const form = html.slice(html.indexOf("<form"), html.indexOf("</form>"));
++  assert.doesNotMatch(form, /\sreadonly/);
++  assert.doesNotMatch(form, /\sdisabled/);
++  for (const name of [
++    "psych342PatientName", "psych342BirthDate", "psych342Sex", "psych342Organization",
++    "psych342Department", "psych342Position", "psych342Okved", "psych342EmployerPhone",
++    "psych342EmployerEmail", "psych342Referral", "psych342ActivityType", "psych342WorkFactors",
++    "psych342Complaints", "psych342Anamnesis", "psych342MentalStatus", "psych342ExamResults",
++    "psych342Justification",
++  ]) {
++    assert.ok(control(html, name), `нет поля ${name}`);
++  }
++  assert.equal((html.match(/name="psych342Decision"/g) || []).length, 2);
++});
++
++test("перечень работ и вредных факторов по умолчанию «не имеет»", () => {
++  const html = renderCard();
++  assert.ok(html.includes("Перечень выполняемых работ и вредных и (или) опасных производственных факторов"));
++  assert.match(control(html, "psych342WorkFactors"), /value="не имеет"/);
++  assert.match(control(renderCard({ fields: { psych342WorkFactors: "работа на высоте" } }), "psych342WorkFactors"), /value="работа на высоте"/);
++});
++
++test("сохранённые значения важнее данных клиента, даже пустые", () => {
++  const html = renderCard({ fields: { psych342PatientName: "Петров П.П.", psych342Position: "", psych342Decision: "Непригоден" } });
++  assert.match(control(html, "psych342PatientName"), /value="Петров П\.П\."/);
++  assert.match(control(html, "psych342Position"), /value=""/);
++  assert.match(html, /value="Непригоден" checked/);
++  assert.doesNotMatch(html, /value="Пригоден" checked/);
++});
++
++test("медицинские данные берутся из осмотра психиатра", () => {
++  const html = renderCard({
++    psychiatristFields: {
++      complaints: "в момент осмотра жалоб нет",
++      anamnesisHeredity: "не отягощена",
++      anamnesisDiseases: "отрицает",
++      mentalOrientation: "полная",
++      mentalMood: "ровное",
++    },
++  });
++  assert.match(control(html, "psych342Complaints"), /В момент осмотра жалоб нет<\/textarea>/);
++  assert.match(control(html, "psych342Anamnesis"), /Наследственность не отягощена, перенесенные травмы, заболевания: отрицает<\/textarea>/);
++  assert.match(control(html, "psych342MentalStatus"), /Ориентировка полная, настроение ровное<\/textarea>/);
++});
++
++test("окно 342н без прокрутки, есть блок кнопок для «Печать»", () => {
++  const html = renderCard();
++  assert.ok(html.includes('class="chairman-actions psych342-actions"'));
++  assert.ok(html.includes("Черновик"));
++  const windowRule = stylesSource.match(/\.psych342-chairman-window \{[^}]*\}/)?.[0] || "";
++  assert.match(windowRule, /overflow: hidden/);
++  assert.match(windowRule, /max-height: calc\(100vh - 24px\)/);
++  assert.match(indexSource, /doctor-exam-modal\.js\?v=20261219-psych342-card-v1/);
++});
+diff --git a/frontend/tests/psychiatrist-tabs.test.mjs b/frontend/tests/psychiatrist-tabs.test.mjs
+index 186c219..8fb0e12 100644
+--- a/frontend/tests/psychiatrist-tabs.test.mjs
++++ b/frontend/tests/psychiatrist-tabs.test.mjs
+@@ -28,5 +28,5 @@ test("вкладки психиатра переключаются на мест
+ });
+ 
+ test("index.html грузит doctor-exam-modal.js с новым токеном кэша", () => {
+-  assert.match(indexSource, /doctor-exam-modal\.js\?v=20261219-psy-tabs-v1/);
++  assert.match(indexSource, /doctor-exam-modal\.js\?v=20261219-psych342-card-v1/);
+ });
+-- 
+2.43.0
+

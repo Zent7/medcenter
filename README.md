@@ -7,3 +7,13 @@
 `git am /путь/к/0001-blank-pack-names.patch`.
 
 Скриншоты проверки лежат в `screenshots/`.
+
+# Карточка председателя справки 342н
+
+Изменение для `Zent7/vova-medcenter` поверх `main` 2c0bc42, ещё не в `main`
+(пуш в `main` сразу выкатывает сайт — ждёт подтверждения).
+
+Применить: в чистой копии `vova-medcenter` на 2c0bc42 выполнить
+`git am /путь/к/0002-psych342-chairman-card.patch`.
+
+Скриншоты окна: `screenshots/psych342-card-1366.png`, `screenshots/psych342-card-1920.png`.
